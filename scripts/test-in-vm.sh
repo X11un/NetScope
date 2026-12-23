@@ -6,11 +6,12 @@ set -eu
 guest=$(realpath "${1:-$(dirname "$0")/test-service.sh}")
 cd "$(dirname "$0")/.."
 image=netscope-vm
-modules="llc stp garp mrp bridge 8021q veth dummy"
+modules="llc stp garp mrp bridge 8021q veth dummy tls"
 tools="ncat mkfifo mv wc bash base64 bpftool cat chmod dirname env grep head id insmod install ip ls mkdir mktemp
        mount mountpoint nsenter ping rm seq setpriv sleep test touch umount uname"
 
 cargo build --release
+clang -O2 -Wall -Wextra -Werror -o target/release/hidden scripts/hidden.c
 objects=$(dirname "$(ls -t target/release/build/netscoped-*/out/traffic.bpf.o | head -1)")
 podman image exists $image || podman build -t $image - <<'FILE'
 FROM registry.fedoraproject.org/fedora-minimal:44
@@ -25,10 +26,10 @@ mkdir -p "$root"/{proc,sys,dev,run,tmp,var,modules,usr/bin,usr/lib64} \
 ln -s usr/bin "$root/bin"; ln -s usr/bin "$root/sbin"; ln -s usr/lib64 "$root/lib64"
 ln -s bash "$root/usr/bin/sh"; ln -s /run "$root/var/run"
 for tool in $tools; do cp -L "$(PATH=/usr/bin:/usr/sbin type -P "$tool")" "$root/usr/bin/"; done
-cp target/release/netscope target/release/netscoped "$root/repo/target/release/"
+cp target/release/netscope target/release/netscoped target/release/hidden "$root/repo/target/release/"
 cp "$objects"/*.bpf.o "$root/repo/target/release/build/netscoped-vm/out/"
 cp "$guest" "$root/repo/scripts/guest.sh"
-for file in "$root"/usr/bin/* "$root"/repo/target/release/netscope*; do
+for file in "$root"/usr/bin/* "$root"/repo/target/release/*; do
     ldd "$file" 2>/dev/null | grep -o '/[^ ]*' || true
 done | sort -u | while read -r library; do cp -L "$library" "$root/usr/lib64/"; done
 for module in $modules; do xzcat "$(modinfo -n "$module")" >"$root/modules/$module.ko"; done

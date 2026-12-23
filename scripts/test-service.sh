@@ -17,7 +17,7 @@ install -m 755 "$bin/netscope" "$work/netscope" || exit 1
 cleanup() {
     local pid
     for pid in "$work"/*.pid; do [ -f "$pid" ] && kill -KILL "$(cat "$pid")" 2>/dev/null; done
-    for n in 1 2 3 4 5 6 7 8; do
+    for n in 1 2 3 4 5 6 7 8 9; do
         for pid in $(ip netns pids "nst$n-in" 2>/dev/null; ip netns pids "nst$n-out" 2>/dev/null); do
             kill -KILL "$pid" 2>/dev/null
         done
@@ -193,6 +193,7 @@ programs() {
     check "la liste est complète" grep -q '"complete":true' "$work/programs.json"
     exec 9>&-; sleep 11
     check "l'observation s'arrête seule" not observing
+    touch "$work/programs.done"
     [ -e "$work/failed" ] && cat "$work/programs.json"
 }
 
@@ -288,10 +289,47 @@ denied_frozen() {
     kill -KILL "$(cat "$work/8.pid")"
 }
 
+# What a program can do so that its traffic is not seen.
+seen() { # seen NAME PATTERN: one exact exchange in the last list
+    check "caché : $1" grep -q "$2" "$work/hidden.json"
+}
+hidden() {
+    local n=9 a=10.99.9 port method file=$work/hidden9; network || return
+    # After the scenario that checks that nothing is observed.
+    while [ ! -e "$work/programs.done" ]; do sleep 0.2; done
+    inside sh -c 'echo "0 2147483647" >/proc/sys/net/ipv4/ping_group_range'; service
+    for port in 7201 7202 7203 7204 7206 7207; do outside ncat -lk $a.2 $port --recv-only >/dev/null & done
+    sleep 0.7; programs_list >/dev/null
+    port=7201
+    for method in faux-nom efface io_uring sendfile rafale mptcp ktls ping brut trame; do
+        install -m 755 "$bin/hidden" "$work/h-$method"
+        check "caché : $method envoie" inside "$work/h-$method" $method $a.2 $port
+        port=$((port + 1))
+    done
+    sleep 0.3; programs_list >"$work/hidden.json"
+    local all='"served":false,"received":0,"sent":100000}'
+    seen "faux nom, le vrai fichier est donné" "\"name\":\"firefox\",\"executable\":\"h-faux-nom\",\"address\":\"$a.2\",\"port\":7201,\"protocol\":\"tcp\",$all"
+    seen "fichier effacé" "\"port\":7202,\"protocol\":\"tcp\",$all"
+    seen "io_uring" "\"executable\":\"h-io_uring\",\"address\":\"$a.2\",\"port\":7203,\"protocol\":\"tcp\",$all"
+    seen "sendfile" "\"port\":7204,\"protocol\":\"tcp\",$all"
+    check "caché : 100 processus éclair, tous vus" test "$(grep -o '"port":7205,"protocol":"udp","served":false,"received":0,"sent":1000}' "$work/hidden.json" | wc -l)" = 100
+    seen "MPTCP" "\"port\":7206,\"protocol\":\"mptcp\",$all"
+    seen "chiffré par le noyau (kTLS)" "\"port\":7207,\"protocol\":\"tcp\",$all"
+    seen "données dans des pings" "\"address\":\"$a.2\",\"port\":0,\"protocol\":\"ping\",\"served\":false,\"received\":[0-9]*,\"sent\":100000}"
+    seen "protocole inconnu" "\"address\":\"$a.2\",\"port\":0,\"protocol\":\"raw\",$all"
+    seen "trames directes" "\"executable\":\"h-trame\",\"address\":\"::\",\"port\":0,\"protocol\":\"frame\",$all"
+    install -m 755 "$bin/hidden" "$file"
+    check "caché : bloquer ce programme" block_program "$file"
+    for method in faux-nom io_uring sendfile rafale mptcp ktls ping brut trame; do
+        check "caché : $method est bloqué" refused "not permitted\|io_uring: -1" inside "$file" $method $a.2 7201
+    done
+    kill -KILL "$(cat "$work/9.pid")"
+}
+
 # Independent networks, so at the same time.
-for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
+for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen hidden; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
 wait "${jobs[@]}"
-for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen; do cat "$work/$scenario.log"; done
+for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen hidden; do cat "$work/$scenario.log"; done
 check "programmes : plus rien dans le noyau à la fin" not hooks
 if [ -e "$work/failed" ]; then echo "Au moins un essai a échoué."; exit 1; fi
 echo "Tous les essais ont réussi."
