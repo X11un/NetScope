@@ -271,9 +271,25 @@ struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            ratatui::restore();
+            // The terminal may be gone: then there is nobody to tell.
+            _ = ratatui::try_restore();
         }
     }
+}
+
+/// Ends the program if a signal did not. When its terminal goes away,
+/// crossterm 0.29 reads it for ever and never gives control back.
+fn end_anyway(stop: Arc<AtomicBool>) -> io::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(1);
+    let watch = move || {
+        while !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(MAX_WAIT);
+        }
+        std::thread::sleep(PATIENCE);
+        _ = ratatui::try_restore();
+        std::process::exit(1);
+    };
+    std::thread::Builder::new().name("signals".into()).spawn(watch).map(|_| ())
 }
 
 pub fn run() -> io::Result<()> {
@@ -284,6 +300,7 @@ pub fn run() -> io::Result<()> {
     for signal in [SIGTERM, SIGHUP, SIGINT] {
         signal_hook::flag::register(signal, Arc::clone(&stop))?;
     }
+    end_anyway(Arc::clone(&stop))?;
     // Before try_init(), which can fail halfway.
     let _restore = Restore;
     let mut terminal = ratatui::try_init()?;
