@@ -7,8 +7,12 @@ use std::net::IpAddr;
 use serde::{Deserialize, Serialize};
 
 pub const SOCKET: &str = "/run/netscope/netscoped.sock";
-/// Longest line accepted, by both sides.
+/// Longest request.
 pub const MAX_LINE: usize = 4096;
+/// Longest answer.
+pub const MAX_ANSWER: usize = 1024 * 1024;
+/// Most flows in an answer; the most recent ones are kept.
+pub const MAX_FLOWS: usize = 1024;
 /// A new filter is cancelled after this time if nobody confirms it.
 pub const TRIAL_SECONDS: u64 = 15;
 
@@ -26,14 +30,17 @@ pub enum Request {
     Confirm {
         id: u64,
     },
-    /// Removes everything from the kernel.
+    /// Removes every filter from the kernel.
     Disable {},
+    /// Which program uses the network. The first request starts the counting.
+    Programs {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Response {
     Status(Status),
+    Programs(Programs),
     Refused(Refusal),
 }
 
@@ -77,6 +84,43 @@ pub enum Cause {
     Requested,
     NotConfirmed,
     CardRemoved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Programs {
+    /// When the counting started. Totals of another start cannot be compared.
+    pub started: u64,
+    /// When the totals were read, in milliseconds on the same monotonic clock.
+    pub read: u64,
+    pub flows: Vec<Flow>,
+    /// False if some traffic is missing.
+    pub complete: bool,
+}
+
+/// What one process exchanged with one address. Loopback is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Flow {
+    pub pid: u32,
+    pub user: u32,
+    /// Chosen by the program itself: to escape, and not to trust.
+    pub name: String,
+    /// Name of the file it runs; none for the kernel.
+    pub executable: Option<String>,
+    pub address: IpAddr,
+    pub port: u16,
+    pub protocol: Protocol,
+    /// The port is the one of a service of this machine.
+    pub served: bool,
+    /// Bytes of content, without the headers of the packets.
+    pub received: u64,
+    pub sent: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Protocol {
+    Tcp,
+    Udp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

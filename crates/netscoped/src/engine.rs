@@ -73,6 +73,8 @@ impl<K: Kernel> Engine<K> {
             Request::Status {} => Ok(()),
             Request::Block { address, card } => self.block(address, card, now),
             Request::Confirm { id } => self.confirm(id),
+            // Not about filters.
+            Request::Programs {} => Err(Refusal::BadRequest),
             Request::Disable {} => {
                 self.remove(Cause::Requested);
                 Ok(())

@@ -17,7 +17,7 @@ use crate::engine::{Attached, Kernel};
 
 /// libbpf reads the ELF headers in place: they must be aligned.
 #[repr(C, align(8))]
-struct Aligned<T: ?Sized>(T);
+pub struct Aligned<T: ?Sized>(pub T);
 
 static OBJECT: &Aligned<[u8]> =
     &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/filter.bpf.o")));
@@ -27,7 +27,7 @@ const XDP_ATTACHED_NONE: u8 = 0;
 const XDP_ATTACHED_SKB: u8 = 2;
 
 /// Logs a failure for the administrator; the client only gets a refusal.
-fn internal(context: &str, error: impl Display) -> Refusal {
+pub fn internal(context: &str, error: impl Display) -> Refusal {
     eprintln!("netscoped : {context} : {error:#}");
     Refusal::Internal
 }

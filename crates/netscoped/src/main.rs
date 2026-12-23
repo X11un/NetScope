@@ -3,6 +3,7 @@
 
 mod engine;
 mod kernel;
+mod observer;
 mod privileges;
 mod server;
 
@@ -13,8 +14,10 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
-use netscope_proto::SOCKET;
+use netscope_proto::{Request, Response, SOCKET};
+use observer::Observer;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const HELP: &str = "\
@@ -47,6 +50,32 @@ fn options() -> Option<Options> {
     Some(options)
 }
 
+struct Service {
+    engine: engine::Engine<kernel::Bpf>,
+    observer: Observer,
+}
+
+impl server::Handler for Service {
+    fn refresh(&mut self, now: Duration) {
+        self.engine.refresh(now);
+        self.observer.refresh(now);
+    }
+
+    fn wake(&self) -> Option<Duration> {
+        self.engine.trial_end().into_iter().chain(self.observer.wake()).min()
+    }
+
+    fn answer(&mut self, request: Request, now: Duration) -> Response {
+        match request {
+            Request::Programs {} => match self.observer.report(now) {
+                Ok(programs) => Response::Programs(programs),
+                Err(refusal) => Response::Refused(refusal),
+            },
+            request => self.engine.answer(request, now),
+        }
+    }
+}
+
 fn listen(path: &Path) -> io::Result<UnixListener> {
     if let Some(directory) = path.parent() {
         DirBuilder::new().recursive(true).mode(0o755).create(directory)?;
@@ -71,11 +100,13 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     }
     let listener = listen(&options.socket)
         .map_err(|error| format!("socket {} : {error}", options.socket.display()))?;
-    privileges::drop_unneeded()
-        .map_err(|error| format!("droits CAP_BPF et CAP_NET_ADMIN nécessaires : {error}"))?;
+    privileges::drop_unneeded().map_err(|error| {
+        format!("droits CAP_BPF, CAP_NET_ADMIN et CAP_PERFMON nécessaires : {error}")
+    })?;
     println!("netscoped : prêt, aucun filtre actif");
-    let mut engine = engine::Engine::new(kernel::Bpf);
-    let result = server::serve(&listener, &stop, options.user, &mut engine);
+    let mut service =
+        Service { engine: engine::Engine::new(kernel::Bpf), observer: Observer::default() };
+    let result = server::serve(&listener, &stop, options.user, &mut service);
     _ = fs::remove_file(&options.socket);
     Ok(result?)
 }

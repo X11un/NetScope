@@ -1,0 +1,187 @@
+//! Which program talks to which address. Runs only while somebody asks.
+
+use std::net::Ipv6Addr;
+use std::time::Duration;
+
+use libbpf_rs::{Link, MapCore, MapFlags, Object, ObjectBuilder};
+use netscope_proto::{Flow, MAX_FLOWS, Programs, Protocol, Refusal};
+
+use crate::kernel::{Aligned, internal};
+
+static OBJECT: &Aligned<[u8]> =
+    &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/programs.bpf.o")));
+
+/// Time without any question after which the kernel stops counting.
+const UNUSED: Duration = Duration::from_secs(10);
+/// Time after which a silent flow is forgotten.
+const FORGOTTEN: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(30);
+/// `max_entries` of the table.
+const TABLE_SIZE: usize = 8192;
+
+struct Running {
+    /// First field, so that they are detached before the programs are freed.
+    links: Vec<Link>,
+    object: Object,
+    started: Duration,
+    asked: Duration,
+}
+
+#[derive(Default)]
+pub struct Observer {
+    running: Option<Running>,
+    retry: Option<Duration>,
+}
+
+impl Observer {
+    pub fn refresh(&mut self, now: Duration) {
+        if self.wake().is_some_and(|time| now >= time) {
+            self.running = None;
+        }
+    }
+
+    pub fn wake(&self) -> Option<Duration> {
+        self.running.as_ref().map(|running| running.asked + UNUSED)
+    }
+
+    pub fn report(&mut self, now: Duration) -> Result<Programs, Refusal> {
+        if self.running.is_none() {
+            // Loading is costly: a failure is not repeated at each question.
+            if self.retry.is_some_and(|time| now < time) {
+                return Err(Refusal::Internal);
+            }
+            self.retry = Some(now + RETRY);
+            self.running = Some(start(now)?);
+            self.retry = None;
+        }
+        let running = self.running.as_mut().ok_or(Refusal::Internal)?;
+        running.asked = now;
+        running.read(now)
+    }
+}
+
+fn start(now: Duration) -> Result<Running, Refusal> {
+    let object = ObjectBuilder::default()
+        .open_memory(&OBJECT.0)
+        .and_then(libbpf_rs::OpenObject::load)
+        .map_err(|error| internal("chargement de l'observation", error))?;
+    let links = object
+        .progs_mut()
+        .map(|program| program.attach())
+        .collect::<Result<_, _>>()
+        .map_err(|error| internal("accroche de l'observation", error))?;
+    Ok(Running { links, object, started: now, asked: now })
+}
+
+impl Running {
+    fn read(&self, now: Duration) -> Result<Programs, Refusal> {
+        debug_assert!(!self.links.is_empty());
+        let table = |name: &str| {
+            self.object
+                .maps()
+                .find(|map| map.name() == name)
+                .ok_or_else(|| internal("table eBPF", "absente"))
+        };
+        let table_of_flows = table("flows")?;
+        // Bounded even if programs add flows faster than they are read.
+        let keys: Vec<Vec<u8>> = table_of_flows.keys().take(2 * TABLE_SIZE).collect();
+        let mut flows = Vec::with_capacity(keys.len());
+        for key in &keys {
+            let Ok(Some(value)) = table_of_flows.lookup(key, MapFlags::ANY) else { continue };
+            let Some((last, flow)) = decode(key, &value) else {
+                return Err(internal("table eBPF", "format inattendu"));
+            };
+            if now.saturating_sub(last) > FORGOTTEN {
+                // A failure only means that it stays a little longer.
+                _ = table_of_flows.delete(key);
+            } else {
+                flows.push((last, flow));
+            }
+        }
+        let omitted = flows.len().saturating_sub(MAX_FLOWS);
+        flows.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
+        flows.truncate(MAX_FLOWS);
+
+        let missed = table("missed")?.lookup(&[0; 4], MapFlags::ANY).ok().flatten();
+        let missed = missed.and_then(|value| u64_at(&value, 0));
+        Ok(Programs {
+            started: millis(self.started),
+            read: millis(now),
+            flows: flows.into_iter().map(|(_, flow)| flow).collect(),
+            complete: omitted == 0 && missed == Some(0),
+        })
+    }
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_ne_bytes(bytes.get(offset..offset + 8)?.try_into().ok()?))
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_ne_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+}
+
+/// Up to the first zero. The interface escapes it before showing it.
+fn text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&byte| byte == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// `struct flow` and `struct usage` of bpf/programs.bpf.c.
+fn decode(key: &[u8], value: &[u8]) -> Option<(Duration, Flow)> {
+    if key.len() != 40 || value.len() != 64 {
+        return None;
+    }
+    let address: [u8; 16] = key[4..20].try_into().ok()?;
+    let executable = text(&value[28..64]);
+    let flow = Flow {
+        pid: u32_at(key, 0)?,
+        user: u32_at(value, 24)?,
+        name: text(&key[24..40]),
+        executable: (!executable.is_empty()).then_some(executable),
+        address: Ipv6Addr::from(address).to_canonical(),
+        port: u16::from_ne_bytes([key[20], key[21]]),
+        protocol: match key[22] {
+            6 => Protocol::Tcp,
+            17 => Protocol::Udp,
+            _ => return None,
+        },
+        served: key[23] != 0,
+        received: u64_at(value, 0)?,
+        sent: u64_at(value, 8)?,
+    };
+    Some((Duration::from_nanos(u64_at(value, 16)?), flow))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_flow_has_the_layout_of_the_ebpf_program() {
+        let mut key = vec![0; 40];
+        key[..4].copy_from_slice(&321u32.to_ne_bytes());
+        key[14..20].copy_from_slice(&[0xff, 0xff, 10, 0, 0, 2]);
+        key[20..22].copy_from_slice(&443u16.to_ne_bytes());
+        key[22] = 6;
+        key[24..28].copy_from_slice(b"curl");
+        let mut value = vec![0; 64];
+        for (offset, number) in [(0, 5u64), (8, 7), (16, 3_000_000_000)] {
+            value[offset..offset + 8].copy_from_slice(&number.to_ne_bytes());
+        }
+        value[24..28].copy_from_slice(&1000u32.to_ne_bytes());
+        let (last, flow) = decode(&key, &value).unwrap();
+        assert_eq!(last, Duration::from_secs(3));
+        assert_eq!((flow.pid, flow.user, flow.name.as_str()), (321, 1000, "curl"));
+        assert_eq!((flow.address, flow.port), ("10.0.0.2".parse().unwrap(), 443));
+        assert_eq!((flow.received, flow.sent, flow.executable), (5, 7, None));
+
+        assert!(decode(&key[1..], &value).is_none());
+        key[22] = 1;
+        assert!(decode(&key, &value).is_none());
+    }
+}

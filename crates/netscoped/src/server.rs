@@ -13,10 +13,17 @@ use rustix::io::Errno;
 use rustix::net::sockopt::socket_peercred;
 use rustix::time::{ClockId, clock_gettime};
 
-use crate::engine::{Engine, Kernel};
-
 const MAX_CLIENTS: usize = 16;
 const CLIENT_TIME: Duration = Duration::from_secs(2);
+
+/// What the server serves.
+pub trait Handler {
+    /// Does what is due at this time.
+    fn refresh(&mut self, now: Duration);
+    /// When something will be due.
+    fn wake(&self) -> Option<Duration>;
+    fn answer(&mut self, request: Request, now: Duration) -> Response;
+}
 
 /// CLOCK_MONOTONIC, the clock of `bpf_ktime_get_ns()` too.
 pub fn now() -> Duration {
@@ -27,6 +34,8 @@ pub fn now() -> Duration {
 struct Client {
     stream: UnixStream,
     input: Vec<u8>,
+    /// What is left to send, once there is an answer.
+    output: Vec<u8>,
     until: Duration,
 }
 
@@ -39,13 +48,11 @@ fn parse(line: &[u8]) -> Result<Request, Refusal> {
     serde_json::from_slice(line).map_err(|_| Refusal::BadRequest)
 }
 
-/// The socket never blocks; an answer always fits in its empty buffer.
-fn reply(mut stream: &UnixStream, response: &Response) {
-    if let Ok(mut line) = serde_json::to_vec(response) {
-        line.push(b'\n');
-        // A client that left does not matter.
-        _ = stream.write_all(&line);
-    }
+fn line(response: &Response) -> Vec<u8> {
+    // These types always become JSON.
+    let mut line = serde_json::to_vec(response).unwrap_or_default();
+    line.push(b'\n');
+    line
 }
 
 impl Client {
@@ -69,28 +76,61 @@ impl Client {
         }
         Ok((self.input.len() >= MAX_LINE).then_some(Err(Refusal::BadRequest)))
     }
+
+    /// Sends what the socket takes now.
+    fn write(&mut self) -> io::Result<()> {
+        match self.stream.write(&self.output) {
+            Ok(count) => {
+                self.output.drain(..count);
+                Ok(())
+            }
+            Err(error)
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Goes on with this client. Returns whether it is still there.
+    fn advance(&mut self, handler: &mut impl Handler) -> bool {
+        if self.output.is_empty() {
+            let response = match self.read() {
+                Ok(None) => return true,
+                Ok(Some(Ok(request))) => handler.answer(request, now()),
+                Ok(Some(Err(refusal))) => Response::Refused(refusal),
+                Err(_) => return false,
+            };
+            self.output = line(&response);
+        }
+        self.write().is_ok() && !self.output.is_empty()
+    }
 }
 
 /// Serves until something can be read from `stop`.
-pub fn serve<K: Kernel>(
+pub fn serve(
     listener: &UnixListener,
     stop: &UnixStream,
     user: Option<u32>,
-    engine: &mut Engine<K>,
+    handler: &mut impl Handler,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let mut clients: Vec<Client> = Vec::new();
     loop {
-        engine.refresh(now());
+        handler.refresh(now());
         clients.retain(|client| client.until > now());
 
-        let next = clients.iter().map(|client| client.until).chain(engine.trial_end()).min();
+        let next = clients.iter().map(|client| client.until).chain(handler.wake()).min();
         let wait = next.map(|time| time.saturating_sub(now()));
         let wait = wait.and_then(|wait| Timespec::try_from(wait).ok());
         // While all places are taken, new clients wait in the queue of the socket.
         let accept = if clients.len() < MAX_CLIENTS { PollFlags::IN } else { PollFlags::empty() };
         let mut sources = vec![PollFd::new(stop, PollFlags::IN), PollFd::new(listener, accept)];
-        sources.extend(clients.iter().map(|client| PollFd::new(&client.stream, PollFlags::IN)));
+        sources.extend(clients.iter().map(|client| {
+            let wanted = if client.output.is_empty() { PollFlags::IN } else { PollFlags::OUT };
+            PollFd::new(&client.stream, wanted)
+        }));
         match poll(&mut sources, wait.as_ref()) {
             Err(Errno::INTR) => continue,
             other => other?,
@@ -100,30 +140,25 @@ pub fn serve<K: Kernel>(
             return Ok(());
         }
 
-        let mut readable = ready[2..].iter();
-        clients.retain_mut(|client| {
-            if readable.next() != Some(&true) {
-                return true;
-            }
-            match client.read() {
-                Ok(None) => return true,
-                Ok(Some(Ok(request))) => reply(&client.stream, &engine.answer(request, now())),
-                Ok(Some(Err(refusal))) => reply(&client.stream, &Response::Refused(refusal)),
-                Err(_) => {}
-            }
-            false
-        });
+        let mut ready_clients = ready[2..].iter();
+        clients.retain_mut(|client| ready_clients.next() != Some(&true) || client.advance(handler));
 
         if ready[1] {
             match listener.accept() {
-                Ok((stream, _)) => {
+                Ok((mut stream, _)) => {
                     stream.set_nonblocking(true)?;
                     // Strangers are answered at once and never take a place.
                     if is_allowed(&stream, user) {
                         let until = now() + CLIENT_TIME;
-                        clients.push(Client { stream, input: Vec::new(), until });
+                        clients.push(Client {
+                            stream,
+                            input: Vec::new(),
+                            output: Vec::new(),
+                            until,
+                        });
                     } else {
-                        reply(&stream, &Response::Refused(Refusal::NotAllowed));
+                        // So short that it fits; if they left, it does not matter.
+                        _ = stream.write_all(&line(&Response::Refused(Refusal::NotAllowed)));
                     }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {}
@@ -140,32 +175,49 @@ pub fn serve<K: Kernel>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::Attached;
-    use netscope_proto::{Mode, Status};
+    use netscope_proto::{Flow, MAX_ANSWER, MAX_FLOWS, Programs, Protocol, Status};
     use std::io::BufRead;
-    use std::net::IpAddr;
 
-    struct Nothing;
-    struct Never;
-    impl Kernel for Nothing {
-        type Attached = Never;
-        fn attach(&mut self, _: &str, _: IpAddr, _: Duration) -> Result<Never, Refusal> {
-            Err(Refusal::UnknownCard)
-        }
-    }
-    impl Attached for Never {
-        fn mode(&self) -> Mode {
-            Mode::Generic
-        }
-        fn confirm(&mut self) -> Result<(), Refusal> {
-            Ok(())
-        }
-        fn blocked_packets(&self) -> Option<u64> {
+    /// Its list of programs is larger than the buffer of a socket.
+    struct Fake;
+
+    impl Handler for Fake {
+        fn refresh(&mut self, _: Duration) {}
+        fn wake(&self) -> Option<Duration> {
             None
         }
-        fn in_place(&self) -> bool {
-            true
+        fn answer(&mut self, request: Request, _: Duration) -> Response {
+            match request {
+                Request::Programs {} => Response::Programs(large()),
+                Request::Status {} => Response::Status(Status { filter: None }),
+                _ => Response::Refused(Refusal::UnknownCard),
+            }
         }
+    }
+
+    /// The largest answer: long names, all escaped by JSON.
+    fn large() -> Programs {
+        let flow = Flow {
+            pid: u32::MAX,
+            user: u32::MAX,
+            name: "\u{1}".repeat(16),
+            executable: Some("\u{1}".repeat(36)),
+            address: "1111:2222:3333:4444:5555:6666:7777:8888".parse().unwrap(),
+            port: u16::MAX,
+            protocol: Protocol::Tcp,
+            served: false,
+            received: u64::MAX,
+            sent: u64::MAX,
+        };
+        Programs { started: 0, read: 1, flows: vec![flow; MAX_FLOWS], complete: false }
+    }
+
+    #[test]
+    fn a_large_answer_arrives_whole() {
+        let me = rustix::process::getuid().as_raw();
+        let expected = Response::Programs(large());
+        assert!(line(&expected).len() <= MAX_ANSWER);
+        assert_eq!(exchange("large", Some(me), &[b"{\"request\":\"programs\"}\n"]), [expected]);
     }
 
     /// Runs a server that accepts `user`, and sends it raw bytes.
@@ -174,7 +226,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let (stop, mut stopper) = UnixStream::pair().unwrap();
         let answers = std::thread::scope(|scope| {
-            scope.spawn(|| serve(&listener, &stop, user, &mut Engine::new(Nothing)).unwrap());
+            scope.spawn(|| serve(&listener, &stop, user, &mut Fake).unwrap());
             // A silent client must not hold up the others.
             let _silent = UnixStream::connect(&path).unwrap();
             let answers = messages.iter().map(|message| {

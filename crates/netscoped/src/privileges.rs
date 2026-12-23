@@ -6,8 +6,10 @@ use rustix::thread::{
     remove_capability_from_bounding_set, set_capabilities, set_no_new_privs,
 };
 
-/// BPF loads the program, NET_ADMIN attaches it to a card.
-const NEEDED: CapabilitySet = CapabilitySet::BPF.union(CapabilitySet::NET_ADMIN);
+/// BPF loads the programs, NET_ADMIN attaches one to a card, and PERFMON lets
+/// the others look at the network functions of the kernel.
+const NEEDED: CapabilitySet =
+    CapabilitySet::BPF.union(CapabilitySet::NET_ADMIN).union(CapabilitySet::PERFMON);
 
 /// To call while the process has a single thread: capabilities belong to threads.
 pub fn drop_unneeded() -> Result<()> {
