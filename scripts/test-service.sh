@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tries the real filter in isolated virtual networks. Needs root.
+# Tries the real service in isolated virtual networks. Needs root.
 # It never touches the cards of the machine: every command that changes a
 # network runs in a network namespace created here, and deleted at the end.
 set -u
@@ -17,7 +17,7 @@ install -m 755 "$bin/netscope" "$work/netscope" || exit 1
 cleanup() {
     local pid
     for pid in "$work"/*.pid; do [ -f "$pid" ] && kill -KILL "$(cat "$pid")" 2>/dev/null; done
-    for n in 1 2 3 4; do ip netns del "nst$n-in" 2>/dev/null; ip netns del "nst$n-out" 2>/dev/null; done
+    for n in 1 2 3 4 5; do ip netns del "nst$n-in" 2>/dev/null; ip netns del "nst$n-out" 2>/dev/null; done
     mountpoint -q "$work/bpf" && umount "$work/bpf"
     rm -rf "${work:?}"
 }
@@ -62,7 +62,7 @@ service() {
 expiry() {
     local n=1 a=10.99.1; network || return; service
     check "au départ, tout passe" reaches $a.2 $a.1
-    check "le service n'a que les capacités prévues" grep -q 'CapPrm:.0000008000001000' /proc/"$(cat "$work/1.pid")"/status
+    check "le service n'a que les capacités prévues" grep -q 'CapPrm:.000000c000001000' /proc/"$(cat "$work/1.pid")"/status
     check "bloquer une adresse" client bloquer $a.2 card0
     check "l'adresse est bloquée" not reaches $a.2 $a.1
     check "une autre adresse passe" reaches $a.3 $a.1
@@ -127,9 +127,51 @@ refusals() {
     check "service tué : plus rien dans le noyau" not xdp card0
 }
 
+# listed PORT SERVED RECEIVED SENT: this exact exchange is in the last list.
+listed() {
+    grep -A7 "\"port\": $1," "$work/programs.json" | tr -d ' \n' |
+        grep -q "\"served\":$2,[^}]*\"received_bytes\":$3,\"sent_bytes\":$4}"
+}
+send_udp() { # send_udp ADDRESS PORT TIMES: datagrams of 100 bytes
+    inside bash -c 'exec 3>/dev/udp/$0/$1; for i in $(seq "$2"); do printf %0100d 0 >&3; done' "$@"
+}
+observing() { bpftool prog show | grep -q "name tcp_sent"; }
+programs() {
+    local n=5 a=10.99.5 b=fd99:5:: ; network || return; service
+    ip -n nst5-in addr add ${b}1/64 dev card0 nodad; ip -n nst5-out addr add ${b}2/64 dev peer0 nodad
+    ip -n nst5-in link set lo up
+    outside ncat -l $a.2 7001 --recv-only >/dev/null & echo $! >"$work/5a.pid"
+    outside ncat -u -l $a.2 7002 --recv-only >/dev/null & echo $! >"$work/5b.pid"
+    outside ncat -u -l ${b}2 7003 --recv-only >/dev/null & echo $! >"$work/5c.pid"
+    outside ncat -u -l $a.2 7004 --recv-only >/dev/null & echo $! >"$work/5d.pid"
+    inside ncat -l 127.0.0.1 7005 --recv-only >/dev/null & echo $! >"$work/5e.pid"
+    mkfifo "$work/pipe"; sleep 1
+    inside ncat --send-only $a.2 7001 <"$work/pipe" & exec 9>"$work/pipe"; sleep 0.5
+    check "programmes : rien n'est observé sans demande" not observing
+    check "programmes : première demande" client programmes
+    check "programmes : observation en cours" observing
+    head -c 5000000 /dev/zero >&9
+    send_udp $a.2 7002 10; send_udp ${b}2 7003 7; send_udp ::ffff:$a.2 7004 5
+    head -c 3000 /dev/zero | inside ncat --send-only 127.0.0.1 7005
+    sleep 0.5; client programmes --json >"$work/programs.json"
+    check "TCP ouvert avant : envoi exact" listed 7001 false 0 5000000
+    check "TCP ouvert avant : réception exacte" listed 7001 true 5000000 0
+    check "UDP : envoi exact" listed 7002 false 0 1000
+    check "UDP : réception exacte" listed 7002 true 1000 0
+    check "UDP IPv6 : envoi exact" listed 7003 false 0 700
+    check "UDP IPv6 : réception exacte" listed 7003 true 700 0
+    check "UDP IPv4 par un socket IPv6 : compté une fois" listed 7004 false 0 500
+    check "le nom du programme est donné" grep -q '"name": "ncat"' "$work/programs.json"
+    check "la boucle locale est ignorée" not grep -q '"port": 7005' "$work/programs.json"
+    check "la liste est complète" grep -q '"complete": true' "$work/programs.json"
+    exec 9>&-; sleep 11
+    check "l'observation s'arrête seule" not observing
+    [ -e "$work/failed" ] && cat "$work/programs.json"
+}
+
 # Independent networks, so at the same time.
-for scenario in expiry confirmed frozen refusals; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
+for scenario in expiry confirmed frozen refusals programs; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
 wait "${jobs[@]}"
-for scenario in expiry confirmed frozen refusals; do cat "$work/$scenario.log"; done
+for scenario in expiry confirmed frozen refusals programs; do cat "$work/$scenario.log"; done
 if [ -e "$work/failed" ]; then echo "Au moins un essai a échoué."; exit 1; fi
 echo "Tous les essais ont réussi."
