@@ -4,7 +4,7 @@ use netscope_proto::{Direction, Kind, Network, Rule, RuleError};
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 
-use super::theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
+use super::theme::{ACTIVE, DIM, STRONG, WARNING};
 use crate::service::describe_rule;
 
 const MAX_TEXT: usize = 50;
@@ -156,7 +156,7 @@ impl Form {
                 Line::from(vec![
                     Span::styled(if current { "▸ " } else { "  " }, STRONG),
                     Span::styled(format!("{name:<11}"), DIM),
-                    if current { Span::styled(value, ACTIVE_TAB) } else { Span::raw(value) },
+                    if current { Span::styled(value, ACTIVE) } else { Span::raw(value) },
                 ])
             })
             .collect();

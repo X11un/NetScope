@@ -6,11 +6,11 @@ use std::fs;
 use std::time::Duration;
 
 use ratatui::Frame;
-use ratatui::layout::{Margin, Rect};
+use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, frame, page};
+use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, panel, split, text_panel, title};
 use crate::link::{self, Link, State};
 use crate::route::{self, Address, MAIN_TABLE, Note, Route};
 use crate::task::Task;
@@ -94,39 +94,80 @@ impl View {
     }
 
     pub fn draw(&self, target: &mut Frame, area: Rect) {
-        let mut text = Vec::new();
-        match &self.task.last {
-            None => text.push(Line::styled("Lecture…", DIM)),
+        let mut notes = Vec::new();
+        let snapshot = match &self.task.last {
+            None => {
+                notes.push(Line::styled("Lecture…", DIM));
+                None
+            }
             Some((_, Err(error))) => {
-                text.push(Line::styled(format!("▲ Lecture impossible : {error}."), WARNING));
+                notes.push(Line::styled(format!("▲ Lecture impossible : {error}."), WARNING));
+                None
             }
             Some((at, Ok(snapshot))) => {
                 if at.elapsed() > FRESH {
                     let age = at.elapsed().as_secs();
-                    text.push(Line::styled(format!("▲ Lu il y a {age} s"), WARNING));
+                    notes.push(Line::styled(format!("▲ Lu il y a {age} s"), WARNING));
                 }
                 if !snapshot.complete {
-                    text.push(Line::styled("▲ Liste incomplète", WARNING));
+                    notes.push(Line::styled("▲ Liste incomplète", WARNING));
                 }
-                text.extend(lines(snapshot));
+                Some(snapshot)
             }
-        }
-        let wanted = u16::try_from(text.len()).unwrap_or(u16::MAX).saturating_add(2);
-        let area = page(area);
-        let place = Rect { height: wanted.min(area.height), ..area };
-        let inside = place.inner(Margin::new(2, 1));
-        let height = usize::from(inside.height);
+        };
+        let rest = if notes.is_empty() { area } else { text_panel(target, area, "Réseau", notes) };
+        let Some(snapshot) = snapshot else { return };
+        let names = names(snapshot);
+        let access = access(snapshot, &names);
+        let cards = cards(snapshot);
+        let routes = routes(snapshot, &names);
+        let (left, right) = split(rest, 0, 0);
+        let fits = |lines: &[Line], area: Rect| {
+            lines.iter().all(|line| line.width() + 4 <= usize::from(area.width))
+        };
+        // Nothing is cut to make two columns.
+        let right = right
+            .filter(|right| fits(&cards, *right) && fits(&access, left) && fits(&routes, left));
+        let Some(right) = right else {
+            let mut all = access;
+            for (name, lines) in [("Cartes", cards), ("Routes", routes)] {
+                all.push(Line::default());
+                all.push(title(name));
+                all.extend(lines);
+            }
+            self.last_first.set(self.draw_part(target, rest, "Vers Internet", all));
+            return;
+        };
+        let rest = text_panel(target, left, "Vers Internet", access);
+        let last = self.draw_part(target, rest, "Routes", routes);
+        let last = last.max(self.draw_part(target, right, "Cartes", cards));
+        self.last_first.set(last);
+    }
+
+    /// A panel that scrolls. Returns the first line when its end is shown.
+    fn draw_part(
+        &self,
+        target: &mut Frame,
+        area: Rect,
+        name: &'static str,
+        lines: Vec<Line<'static>>,
+    ) -> usize {
+        let wanted = u16::try_from(lines.len()).unwrap_or(u16::MAX).saturating_add(2);
+        let area = Rect { height: wanted.min(area.height), ..area };
+        let height = usize::from(area.height.saturating_sub(2));
         // The end of the list stays at the bottom.
-        self.last_first.set(text.len().saturating_sub(height));
-        let first = self.first.min(self.last_first.get());
-        let after = text.len().saturating_sub(first + height);
-        let mut title = vec![Span::styled("Réseau", STRONG)];
-        if first > 0 || after > 0 {
-            title.push(Span::styled(format!("  ↑ {first}  ↓ {after} lignes"), DIM));
-        }
-        target.render_widget(frame(title), place);
-        let shown: Vec<Line> = text.into_iter().skip(first).take(height).collect();
+        let last = lines.len().saturating_sub(height);
+        let first = self.first.min(last);
+        let after = lines.len().saturating_sub(first + height);
+        let corner = if last > 0 {
+            Line::styled(format!("↑ {first}  ↓ {after} lignes"), DIM)
+        } else {
+            Line::default()
+        };
+        let inside = panel(target, area, title(name), corner);
+        let shown: Vec<Line> = lines.into_iter().skip(first).take(height).collect();
         target.render_widget(Paragraph::new(shown), inside);
+        last
     }
 }
 
@@ -140,30 +181,33 @@ fn speed(megabits: u32) -> String {
 
 fn row(name: &str, value: String, more: String) -> Line<'static> {
     Line::from(vec![
-        Span::styled(format!("  {name:<12}"), DIM),
+        Span::styled(format!("{name:<12}"), DIM),
         Span::raw(value),
         Span::styled(more, DIM),
     ])
 }
 
-fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
-    let names: HashMap<u32, &str> =
-        snapshot.cards.iter().map(|card| (card.link.index, card.link.name.as_str())).collect();
-    let name = |index: u32| names.get(&index).map_or("?", |name| name).to_owned();
-    let mut addresses: HashMap<u32, Vec<&Address>> = HashMap::new();
-    for address in &snapshot.addresses {
-        addresses.entry(address.card).or_default().push(address);
-    }
+type Names<'a> = HashMap<u32, &'a str>;
 
-    let mut lines = vec![Line::styled("Vers Internet", STRONG)];
+fn names(snapshot: &Snapshot) -> Names<'_> {
+    snapshot.cards.iter().map(|card| (card.link.index, card.link.name.as_str())).collect()
+}
+
+fn name(names: &Names, index: u32) -> String {
+    names.get(&index).map_or("?", |name| name).to_owned()
+}
+
+fn access(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
     let defaults =
         || snapshot.routes.iter().filter(|route| route.to.prefix() == 0 && !route.refuses);
     if defaults().next().is_none() {
-        lines.push(Line::styled("  ▲ Aucune passerelle", WARNING));
+        lines.push(Line::styled("▲ Aucune passerelle", WARNING));
     }
     for route in defaults() {
         let way = route.gateway.map_or_else(|| "directe".into(), |gateway| gateway.to_string());
-        let card = route.card.map(|card| format!("  par {}", name(card))).unwrap_or_default();
+        let card =
+            route.card.map(|card| format!("  par {}", name(names, card))).unwrap_or_default();
         lines.push(row("Passerelle", way, card));
     }
     let (servers, more) = match &snapshot.behind {
@@ -174,6 +218,15 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
         lines.push(row(if i == 0 { "DNS" } else { "" }, server.clone(), more.into()));
     }
 
+    lines
+}
+
+fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
+    let mut addresses: HashMap<u32, Vec<&Address>> = HashMap::new();
+    for address in &snapshot.addresses {
+        addresses.entry(address.card).or_default().push(address);
+    }
+    let mut lines = Vec::new();
     for card in &snapshot.cards {
         let (style, state) = match card.link.state {
             State::Connected => (GOOD, "connectée"),
@@ -190,7 +243,9 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
         if let Some(hardware) = &card.hardware {
             facts = format!("{facts}  {hardware}");
         }
-        lines.push(Line::default());
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
         lines.push(Line::from(vec![
             Span::styled("● ", style),
             Span::styled(card.link.name.clone(), STRONG),
@@ -216,8 +271,11 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
         }
     }
 
-    lines.push(Line::default());
-    lines.push(Line::styled("Routes", STRONG));
+    lines
+}
+
+fn routes(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
     for route in &snapshot.routes {
         let to = match (route.to.prefix(), route.to.address().is_ipv4()) {
             (0, true) => "tout IPv4".into(),
@@ -231,15 +289,15 @@ fn lines(snapshot: &Snapshot) -> Vec<Line<'static>> {
             (_, _, None) => "direct".into(),
         };
         if let Some(card) = route.card {
-            way = format!("{way}  {}", name(card));
+            way = format!("{way}  {}", name(names, card));
         }
         if route.table != MAIN_TABLE {
             way = format!("{way}  table {}", route.table);
         }
-        lines.push(Line::from(vec![Span::raw(format!("  {to:<26} ")), Span::styled(way, DIM)]));
+        lines.push(Line::from(vec![Span::raw(format!("{to:<26} ")), Span::styled(way, DIM)]));
     }
     if snapshot.routes.is_empty() {
-        lines.push(Line::styled("  aucune", DIM));
+        lines.push(Line::styled("aucune", DIM));
     }
     lines
 }
@@ -294,9 +352,11 @@ pub mod tests {
     fn a_card_is_shown_with_its_address_and_the_gateway() {
         let view = with(1);
         let Some((_, Ok(snapshot))) = &view.task.last else { panic!() };
-        let text: Vec<String> = lines(snapshot).iter().map(ToString::to_string).collect();
+        let names = names(snapshot);
+        let lines = access(snapshot, &names).into_iter().chain(cards(snapshot));
+        let text: Vec<String> = lines.map(|line| line.to_string()).collect();
         for expected in [
-            "  Passerelle  192.0.2.1  par carte1",
+            "Passerelle  192.0.2.1  par carte1",
             "● carte1  connectée  2,5 Gbit/s  02:00:00:00:00:01",
             "  192.0.2.7/24",
         ] {

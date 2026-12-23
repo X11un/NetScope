@@ -3,9 +3,10 @@
 mod diagnostic;
 mod filters;
 mod form;
+mod graph;
+mod home;
 mod network;
 mod programs;
-mod rates;
 mod theme;
 
 use std::io::{self, IsTerminal};
@@ -14,9 +15,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout};
+use ratatui::crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::Clear;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
@@ -25,7 +31,7 @@ use crate::text::Unit;
 use crate::traffic::Traffic;
 use filters::Filters;
 use netscope_proto::Request;
-use theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
+use theme::{ACCENT, ACTIVE, Clicks, DIM, Target, WARNING, keys, text_panel, wrapped_height};
 
 const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
@@ -35,7 +41,7 @@ const NOTICE_TIME: Duration = Duration::from_secs(4);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Rates,
+    Home,
     Programs,
     Filters,
     Network,
@@ -45,7 +51,7 @@ enum Page {
 /// Each page, its title, and the key of its digit on a French keyboard, where
 /// digits need Shift.
 const PAGES: [(Page, &str, char); 5] = [
-    (Page::Rates, "Débit", '&'),
+    (Page::Home, "Accueil", '&'),
     (Page::Programs, "Programmes", 'é'),
     (Page::Filters, "Filtres", '"'),
     (Page::Network, "Réseau", '\''),
@@ -66,6 +72,8 @@ struct App {
     request: Option<Request>,
     /// Why the last key did nothing.
     notice: Option<(Instant, &'static str)>,
+    /// The list of keys is shown.
+    help: bool,
     failure: Option<(Instant, String)>,
     complete: bool,
 }
@@ -83,6 +91,7 @@ impl App {
             diagnostic: diagnostic::View::default(),
             request: None,
             notice: None,
+            help: false,
             failure: None,
             complete: true,
         }
@@ -119,7 +128,10 @@ impl App {
 
     fn select(&mut self, down: bool) {
         let Some(position) = self.position() else { return };
-        let wanted = if down { position + 1 } else { position.saturating_sub(1) };
+        self.pick(if down { position + 1 } else { position.saturating_sub(1) });
+    }
+
+    fn pick(&mut self, wanted: usize) {
         if let Some(card) = self.traffic.cards().get(wanted) {
             self.selected = Some(card.link.index);
         }
@@ -136,6 +148,8 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
+            // Any key closes the help, and does nothing else.
+            _ if self.help => self.help = false,
             _ if PAGES[self.page].0 == Page::Filters && self.filters.takes(key.code) => {
                 let cards = self.traffic.cards().iter().filter(|card| !card.link.loopback);
                 let names: Vec<String> = cards.map(|card| card.link.name.clone()).collect();
@@ -158,6 +172,7 @@ impl App {
                 self.show(Page::Programs);
                 self.notice = Some((Instant::now(), "choisissez un programme, puis b"));
             }
+            KeyCode::Char('?') => self.help = true,
             KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
             KeyCode::Left | KeyCode::BackTab => {
@@ -166,10 +181,10 @@ impl App {
             KeyCode::Char('r') if PAGES[self.page].0 == Page::Diagnostic => self.diagnostic.again(),
             KeyCode::Up if PAGES[self.page].0 == Page::Network => self.network.scroll(false),
             KeyCode::Down if PAGES[self.page].0 == Page::Network => self.network.scroll(true),
-            KeyCode::Up if PAGES[self.page].0 == Page::Rates => self.select(false),
+            KeyCode::Up if PAGES[self.page].0 == Page::Home => self.select(false),
             KeyCode::Up if PAGES[self.page].0 == Page::Programs => self.programs.select(false),
             KeyCode::Down if PAGES[self.page].0 == Page::Programs => self.programs.select(true),
-            KeyCode::Down if PAGES[self.page].0 == Page::Rates => self.select(true),
+            KeyCode::Down if PAGES[self.page].0 == Page::Home => self.select(true),
             KeyCode::Char(typed) => {
                 let digit = typed.to_digit(10).and_then(|n| usize::try_from(n).ok());
                 let wanted = PAGES
@@ -183,66 +198,112 @@ impl App {
         true
     }
 
-    fn draw(&self, frame: &mut Frame) {
+    fn handle_mouse(&mut self, mouse: MouseEvent, clicks: &Clicks) {
+        let arrow = match mouse.kind {
+            MouseEventKind::ScrollUp => KeyCode::Up,
+            MouseEventKind::ScrollDown => KeyCode::Down,
+            MouseEventKind::Down(MouseButton::Left) => {
+                let place = Position::new(mouse.column, mouse.row);
+                let hit = clicks.iter().find(|(area, _)| area.contains(place));
+                match hit.map(|(_, target)| *target) {
+                    Some(Target::Page(page)) => self.page = page,
+                    Some(Target::Program(row)) => {
+                        self.programs.pick(row);
+                        self.show(Page::Programs);
+                    }
+                    Some(Target::Row(row)) => match PAGES[self.page].0 {
+                        Page::Home => self.pick(row),
+                        Page::Programs => self.programs.pick(row),
+                        Page::Filters => self.filters.pick(row),
+                        Page::Network | Page::Diagnostic => {}
+                    },
+                    None => self.help = false,
+                }
+                return;
+            }
+            _ => return,
+        };
+        self.handle_key(KeyEvent::new(arrow, KeyModifiers::NONE));
+    }
+
+    /// Returns what can be clicked.
+    fn draw(&self, frame: &mut Frame) -> Clicks {
         // The blank line under the tabs is the first to go in a small window.
         let gap = u16::from(frame.area().height > 24);
-        let [tabs, _, body, footer] = Layout::vertical([
+        let [header, _, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(gap),
             Constraint::Min(0),
             Constraint::Length(1),
         ])
         .areas(frame.area());
-        frame.render_widget(self.tabs(tabs.width), tabs);
+        let mut clicks = Clicks::new();
+        self.draw_header(frame, header, &mut clicks);
         match PAGES[self.page].0 {
-            Page::Rates => rates::draw(
+            Page::Home => home::draw(
                 frame,
                 body,
-                &rates::View {
+                &home::View {
                     cards: self.traffic.cards(),
                     selected: self.position().unwrap_or(0),
                     unit: self.unit,
                     stale: self.failure.is_some(),
+                    programs: &self.programs,
                 },
+                &mut clicks,
             ),
-            Page::Programs => self.programs.draw(frame, body, self.unit),
-            Page::Filters => self.filters.draw(frame, body),
+            Page::Programs => self.programs.draw(frame, body, self.unit, &mut clicks),
+            Page::Filters => self.filters.draw(frame, body, &mut clicks),
             Page::Network => self.network.draw(frame, body),
             Page::Diagnostic => self.diagnostic.draw(frame, body, self.filters.any_active()),
         }
-        frame.render_widget(self.footer(), footer);
+        frame.render_widget(self.footer(footer.width), footer);
+        if self.help {
+            clicks.clear();
+            draw_help(frame, body);
+        }
+        clicks
     }
 
-    fn tabs(&self, width: u16) -> Line<'static> {
+    fn draw_header(&self, frame: &mut Frame, area: Rect, clicks: &mut Clicks) {
         let full: usize = PAGES.iter().map(|(_, title, _)| title.chars().count() + 4).sum();
+        let summary = self.filters.summary();
         let brand = " NetScope  ";
-        let mut left = usize::from(width);
         let mut spans = Vec::new();
-        if left >= full + brand.len() {
-            spans.push(Span::styled(brand, STRONG));
-            left -= brand.len();
+        // The state of the filters is worth more than the name.
+        if usize::from(area.width) >= full + brand.len() + summary.width() + 2 {
+            spans.push(Span::styled(brand, ACCENT));
         }
+        let names = usize::from(area.width) >= full;
         for (i, (_, title, _)) in PAGES.iter().enumerate() {
             let number = i + 1;
-            spans.push(if i == self.page {
-                Span::styled(format!(" {number} {title} "), ACTIVE_TAB)
-            } else if left >= full {
-                Span::styled(format!(" {number} {title} "), DIM)
+            let text = if names || i == self.page {
+                format!(" {number} {title} ")
             } else {
-                Span::styled(format!(" {number} "), DIM)
-            });
+                format!(" {number} ")
+            };
+            let tab = Span::styled(text, if i == self.page { ACTIVE } else { DIM });
+            let before: usize = spans.iter().map(Span::width).sum();
+            let [before, width] =
+                [before, tab.width()].map(|n| u16::try_from(n).unwrap_or(u16::MAX));
+            let place = Rect { x: area.x.saturating_add(before), width, ..area };
+            clicks.push((place.intersection(area), Target::Page(i)));
+            spans.push(tab);
         }
-        Line::from(spans)
+        let used: usize = spans.iter().map(Span::width).sum();
+        if used + summary.width() + 2 <= area.width.into() {
+            spans.push(Span::raw(" ".repeat(usize::from(area.width) - used - summary.width() - 1)));
+            spans.push(summary);
+        }
+        frame.render_widget(Line::from(spans), area);
     }
 
     /// The keys, unless there is a problem to tell.
-    fn footer(&self) -> Line<'static> {
+    fn footer(&self, width: u16) -> Line<'static> {
         if let Some((since, reason)) = &self.failure {
             let seconds = since.elapsed().as_secs();
-            return Line::styled(
-                format!(" ▲ Données figées depuis {seconds} s : {reason}"),
-                WARNING,
-            );
+            let text = format!(" ▲ Données figées depuis {seconds} s : {reason}");
+            return Line::styled(text, WARNING);
         }
         if !self.complete {
             return Line::styled(" ▲ Liste incomplète : une carte peut manquer", WARNING);
@@ -252,37 +313,54 @@ impl App {
         {
             return Line::styled(format!(" ▲ {text}"), WARNING);
         }
-        let mut keys = vec![("←→", "page"), ("q", "quitter")];
-        let what = match PAGES[self.page].0 {
-            Page::Rates => Some("carte"),
-            Page::Programs => Some("programme"),
-            _ => None,
+        let mut shown = match PAGES[self.page].0 {
+            Page::Home => vec![("↑↓", "carte")],
+            Page::Programs => vec![("↑↓", "programme"), ("b", "bloquer")],
+            Page::Filters => self.filters.keys(),
+            Page::Network => vec![("↑↓", "défiler")],
+            Page::Diagnostic => vec![("r", "refaire l'essai")],
         };
-        if let Some(what) = what {
-            let other = match self.unit {
-                Unit::Bytes => "en bits",
-                Unit::Bits => "en octets",
-            };
-            keys.splice(0..0, [("↑↓", what), ("u", other)]);
+        if !(self.filters.is_editing() && PAGES[self.page].0 == Page::Filters) {
+            shown.extend([("←→", "page"), ("?", "aide"), ("q", "quitter")]);
         }
-        match PAGES[self.page].0 {
-            Page::Network => keys.insert(0, ("↑↓", "défiler")),
-            Page::Diagnostic => keys.insert(0, ("r", "refaire l'essai")),
-            _ => {}
+        if keys(&shown).width() > width.into() {
+            // The help has them all.
+            shown.retain(|(key, _)| *key != "←→");
         }
-        if PAGES[self.page].0 == Page::Programs {
-            keys.insert(0, ("b", "bloquer"));
-        }
-        if PAGES[self.page].0 == Page::Filters {
-            if self.filters.is_editing() {
-                keys.clear();
-            }
-            keys.splice(0..0, self.filters.keys());
-        }
-        Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
-            [Span::styled(format!(" {key} "), STRONG), Span::styled(format!("{action}  "), DIM)]
-        }))
+        keys(&shown)
     }
+}
+
+fn draw_help(frame: &mut Frame, area: Rect) {
+    const HELP: [(&str, &str); 13] = [
+        ("1 à 5, ←→", "changer de page"),
+        ("↑↓", "choisir une ligne, ou défiler"),
+        ("u", "débits en octets ou en bits"),
+        ("b", "bloquer un programme"),
+        ("n", "nouveau filtre sur une adresse, un port…"),
+        ("Entrée", "garder un filtre à l'essai"),
+        ("espace", "activer ou désactiver le filtre"),
+        ("Suppr", "supprimer le filtre"),
+        ("x", "désactiver tous les filtres"),
+        ("r", "refaire le diagnostic"),
+        ("souris", "cliquer sur un onglet ou une ligne"),
+        ("Maj+souris", "sélectionner du texte à copier"),
+        ("q", "quitter"),
+    ];
+    let mut text: Vec<Line> = HELP
+        .iter()
+        .map(|(key, action)| {
+            Line::from(vec![Span::styled(format!("{key:<12}"), ACCENT), Span::raw(*action)])
+        })
+        .collect();
+    text.push(Line::default());
+    text.push(Line::styled("Un nouveau filtre s'annule après 15 s si on ne le garde pas.", DIM));
+    text.push(Line::styled("Secours, dans un autre terminal : netscope secours", DIM));
+    let width = area.width.min(66);
+    let height = wrapped_height(&text, width).min(area.height);
+    let place = area.centered(Constraint::Length(width), Constraint::Length(height));
+    frame.render_widget(Clear, place);
+    text_panel(frame, place, "Aide", text);
 }
 
 /// Gives the terminal back, however the screen ends. After a panic, the hook
@@ -290,11 +368,16 @@ impl App {
 /// back over the message.
 struct Restore;
 
+/// The terminal may be gone: then there is nobody to tell.
+fn restore() {
+    _ = execute!(io::stdout(), DisableMouseCapture);
+    _ = ratatui::try_restore();
+}
+
 impl Drop for Restore {
     fn drop(&mut self) {
         if !std::thread::panicking() {
-            // The terminal may be gone: then there is nobody to tell.
-            _ = ratatui::try_restore();
+            restore();
         }
     }
 }
@@ -308,7 +391,7 @@ fn end_anyway(stop: Arc<AtomicBool>) -> io::Result<()> {
             std::thread::sleep(MAX_WAIT);
         }
         std::thread::sleep(PATIENCE);
-        _ = ratatui::try_restore();
+        restore();
         std::process::exit(1);
     };
     std::thread::Builder::new().name("signals".into()).spawn(watch).map(|_| ())
@@ -326,10 +409,17 @@ pub fn run() -> io::Result<()> {
     // Before try_init(), which can fail halfway.
     let _restore = Restore;
     let mut terminal = ratatui::try_init()?;
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        _ = execute!(io::stdout(), DisableMouseCapture);
+        hook(panic);
+    }));
+    execute!(io::stdout(), EnableMouseCapture)?;
     let service = Worker::start()?;
     let mut app = App::new();
     let mut next = Instant::now();
     let mut changed = true;
+    let mut clicks = Clicks::new();
 
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
@@ -348,13 +438,19 @@ pub fn run() -> io::Result<()> {
         }
         changed |= app.work();
         if changed {
-            terminal.draw(|frame| app.draw(frame))?;
+            terminal.draw(|frame| clicks = app.draw(frame))?;
             changed = false;
         }
         let wait = next.saturating_duration_since(Instant::now()).min(MAX_WAIT);
         if event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) if !app.handle_key(key) => break,
+                // Reported each time the mouse moves.
+                Event::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Moved) => {}
+                Event::Mouse(mouse) => {
+                    app.handle_mouse(mouse, &clicks);
+                    changed = true;
+                }
                 _ => changed = true,
             }
             if let Some(request) = app.request.take() {
@@ -393,7 +489,7 @@ mod tests {
 
     fn screen(app: &App, width: u16, height: u16) -> String {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.draw(|frame| _ = app.draw(frame)).unwrap();
         terminal.backend().to_string()
     }
 
@@ -419,7 +515,9 @@ mod tests {
                             app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
                             assert!(app.filters.is_editing());
                         }
-                        for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
+                        for (width, height) in
+                            (1..150).step_by(3).flat_map(|w| (1..45).map(move |h| (w, h)))
+                        {
                             screen(&app, width, height);
                         }
                     }
@@ -434,7 +532,7 @@ mod tests {
         app.selected = Some(30);
         for (width, height) in [(80, 24), (80, 6), (30, 12)] {
             let text = screen(&app, width, height);
-            assert!(text.contains("▸ ● carte30"), "{width}x{height}\n{text}");
+            assert!(text.contains("▌ ● carte30"), "{width}x{height}\n{text}");
             assert!(text.contains("autres cartes"), "{width}x{height}\n{text}");
         }
     }
@@ -480,6 +578,6 @@ mod tests {
         assert!(!screen(&app, 80, 24).contains("—"));
         app.failure = Some((Instant::now(), "raison".into()));
         let text = screen(&app, 80, 24);
-        assert!(text.contains("Données figées") && text.contains("Réception         —"), "{text}");
+        assert!(text.contains("Données figées") && text.contains("Réception  —"), "{text}");
     }
 }

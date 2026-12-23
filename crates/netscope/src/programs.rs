@@ -1,6 +1,6 @@
 //! Rates of each program, from the totals counted by the service.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 
 use netscope_proto::{Flow, Programs, Protocol};
@@ -9,6 +9,8 @@ use crate::text::escape;
 
 /// Users under this number belong to the system on Fedora.
 const FIRST_HUMAN: u32 = 1000;
+/// Readings kept to draw the activity of a program.
+const RECENT: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Owner {
@@ -106,6 +108,8 @@ pub struct Program {
     pub path: Option<String>,
     pub volume: Volume,
     pub peers: Vec<Exchange>,
+    /// Both directions together, the present first.
+    pub recent: VecDeque<f64>,
     /// Recent rate, to sort without lines that jump at each second.
     score: f64,
 }
@@ -155,8 +159,11 @@ impl Activity {
         let elapsed = report.read.saturating_sub(self.read) as f64 / 1000.0;
         // A flow that was not there starts from zero, unless it was left out.
         let new_from = (self.complete).then_some((0, 0));
-        let scores: HashMap<Identity, f64> =
-            self.programs.drain(..).map(|program| (program.identity, program.score)).collect();
+        let mut known: HashMap<Identity, (f64, VecDeque<f64>)> = self
+            .programs
+            .drain(..)
+            .map(|program| (program.identity, (program.score, program.recent)))
+            .collect();
 
         let paths: HashMap<(u32, String), String> =
             report.paths.into_iter().map(|known| ((known.pid, known.name), known.path)).collect();
@@ -208,8 +215,11 @@ impl Activity {
                 });
                 let mut volume = Volume::default();
                 peers.iter().for_each(|exchange| volume.add(&exchange.volume));
-                let score = scores.get(&identity).unwrap_or(&0.0) * 0.8 + volume.rate();
-                Program { identity, processes, path, volume, peers, score }
+                let (score, mut recent) = known.remove(&identity).unwrap_or_default();
+                recent.push_front(volume.rate());
+                recent.truncate(RECENT);
+                let score = score * 0.8 + volume.rate();
+                Program { identity, processes, path, volume, peers, recent, score }
             })
             .collect();
         self.programs.sort_by(|a, b| {

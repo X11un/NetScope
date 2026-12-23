@@ -2,22 +2,23 @@
 
 use std::time::{Duration, Instant};
 
-use netscope_proto::{Filter, Request, Rule, State, Status, TRIAL_SECONDS};
+use netscope_proto::{Direction, Filter, Request, Rule, State, Status, TRIAL_SECONDS};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
-use ratatui::layout::{Margin, Rect};
+use ratatui::layout::{Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::Clear;
 
 use super::form::{Form, Outcome};
-use super::theme::{DIM, GOOD, RECEIVED, SENT, STRONG, WARNING, frame, page, text_frame, window};
+use super::theme::{
+    ACCENT, Clicks, DIM, GOOD, RECEIVED, SENT, STRONG, Target, WARNING, keys, list, marker, panel,
+    row, split, text_panel, title, wrapped_height,
+};
 use crate::service::{Failure, describe, describe_count, describe_mode, describe_rule, label};
 use crate::text::shorten;
 
 const REFUSAL_TIME: Duration = Duration::from_secs(5);
-/// Lines of the frame of the selected filter.
-const DETAIL_LINES: u16 = 9;
 
 #[derive(Default)]
 pub struct Filters {
@@ -65,11 +66,17 @@ impl Filters {
 
     /// Whether a filter can disturb the diagnosis.
     pub fn any_active(&self) -> bool {
-        self.list().iter().any(|filter| !matches!(filter.state, State::Off(_)))
+        self.list().iter().any(is_on)
     }
 
     fn position(&self) -> usize {
         self.list().iter().position(|filter| Some(filter.id) == self.selected).unwrap_or(0)
+    }
+
+    pub fn pick(&mut self, wanted: usize) {
+        if let Some(id) = self.list().get(wanted).map(|filter| filter.id) {
+            self.selected = Some(id);
+        }
     }
 
     /// Whether this key is for this page. The form takes them all.
@@ -111,16 +118,8 @@ impl Filters {
         match key.code {
             KeyCode::Char('n') => self.form = Some(Form::new(cards.to_vec(), card)),
             KeyCode::Char('x') => return Some(Request::DisableAll {}),
-            KeyCode::Up | KeyCode::Down => {
-                let wanted = if key.code == KeyCode::Down {
-                    position + 1
-                } else {
-                    position.saturating_sub(1)
-                };
-                if let Some(id) = self.list().get(wanted).map(|filter| filter.id) {
-                    self.selected = Some(id);
-                }
-            }
+            KeyCode::Up => self.pick(position.saturating_sub(1)),
+            KeyCode::Down => self.pick(position + 1),
             KeyCode::Enter => {
                 let filter = selected?;
                 return matches!(filter.state, State::Trial { .. })
@@ -158,23 +157,19 @@ impl Filters {
         keys
     }
 
-    pub fn draw(&self, target: &mut Frame, area: Rect) {
-        let area = page(area);
-        if let Some(form) = &self.form {
-            text_frame(target, area, "Nouveau filtre", form.lines());
-            return;
-        }
-        let list = self.list();
+    pub fn draw(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
+        let filters = self.list();
         let mut message = match &self.last {
             None => vec![Line::styled("Lecture…", DIM)],
             Some(Err(failure)) => vec![
                 Line::styled(format!("▲ {failure}."), WARNING),
                 Line::styled("Pour l'installer, depuis le projet : sudo scripts/install.sh", DIM),
             ],
-            Some(Ok(_)) if list.is_empty() => vec![
-                Line::from("Aucun filtre."),
-                Line::styled("n : bloquer une adresse, un port ou un protocole.", DIM),
-                Line::styled("b : choisir un programme à bloquer.", DIM),
+            Some(Ok(_)) if filters.is_empty() => vec![
+                Line::from("Aucun filtre : tout passe."),
+                Line::default(),
+                keys(&[("n", "bloquer une adresse, un port ou un protocole")]),
+                keys(&[("b", "choisir un programme à bloquer")]),
             ],
             Some(Ok(_)) => vec![],
         };
@@ -187,37 +182,60 @@ impl Filters {
         {
             message.push(Line::styled(format!("▲ {failure}."), WARNING));
         }
-        if list.is_empty() {
-            text_frame(target, area, "Filtres", message);
-            return;
-        }
-
         let selected = self.position();
-        // The list keeps at least one line; in a small window the details go.
-        let wanted = u16::try_from(list.len()).unwrap_or(u16::MAX).saturating_add(2);
-        let details = if area.height >= DETAIL_LINES + 3 { DETAIL_LINES } else { 0 };
-        let height = wanted.min(area.height - details);
-        let top = Rect { height, ..area };
-        let inside = top.inner(Margin::new(2, 1));
-        let (shown, hidden) = window(list.len(), selected, inside.height.into());
-        let mut lines: Vec<Line> =
-            shown.map(|i| list_line(&list[i], i == selected, inside.width.into())).collect();
-        if hidden > 0 {
-            let plural = if hidden > 1 { "s" } else { "" };
-            lines.push(Line::styled(format!("  … {hidden} autre{plural} filtre{plural}"), DIM));
+        if let Some(filter) = filters.get(selected) {
+            let mut details = describe_filter(filter);
+            details.extend(message);
+            let wanted = u16::try_from(filters.len()).unwrap_or(u16::MAX).saturating_add(2);
+            let needed = wrapped_height(&details, area.width);
+            let (top, side) = split(area, wanted, needed);
+            let active = filters.iter().filter(|filter| is_on(filter)).count();
+            let corner = Line::styled(format!("{active} sur {} actifs", filters.len()), DIM);
+            let inside = panel(target, top, title("Filtres"), corner);
+            let line = |i: usize| list_line(&filters[i], i == selected, inside.width.into());
+            list(target, inside, (filters.len(), selected, "filtre"), line, Target::Row, clicks);
+            if let Some(side) = side {
+                text_panel(target, side, "Détail", details);
+            }
+        } else {
+            text_panel(target, area, "Filtres", message);
         }
-        target.render_widget(frame(vec![Span::styled("Filtres", STRONG)]), top);
-        target.render_widget(Paragraph::new(lines), inside);
-
-        let rest = Rect { y: area.y + height, height: area.height - height, ..area };
-        if let Some(filter) = list.get(selected)
-            && details > 0
-        {
-            let mut lines = describe_filter(filter);
-            lines.extend(message);
-            text_frame(target, rest, "Détail", lines);
+        if let Some(form) = &self.form {
+            // Over the list, whose rows can no longer be clicked.
+            clicks.retain(|(_, target)| matches!(target, Target::Page(_)));
+            let text = form.lines();
+            let width = area.width.min(74);
+            let height = wrapped_height(&text, width).min(area.height);
+            let place = area.centered(Constraint::Length(width), Constraint::Length(height));
+            target.render_widget(Clear, place);
+            text_panel(target, place, "Nouveau filtre", text);
         }
     }
+
+    /// The filters that are on, for the header of every page.
+    pub fn summary(&self) -> Span<'static> {
+        let filters = match &self.last {
+            None => return Span::raw(""),
+            Some(Err(_)) => return Span::styled("○ sans service", DIM),
+            Some(Ok(status)) => &status.filters,
+        };
+        let trial = filters.iter().filter_map(|filter| match filter.state {
+            State::Trial { milliseconds_left } => Some(milliseconds_left.div_ceil(1000)),
+            _ => None,
+        });
+        if let Some(seconds) = trial.min() {
+            return Span::styled(format!("▲ essai {seconds} s"), WARNING);
+        }
+        match filters.iter().filter(|filter| is_on(filter)).count() {
+            0 => Span::styled("○ aucun filtre", DIM),
+            1 => Span::styled("● 1 filtre", GOOD),
+            count => Span::styled(format!("● {count} filtres"), GOOD),
+        }
+    }
+}
+
+fn is_on(filter: &Filter) -> bool {
+    !matches!(filter.state, State::Off(_))
 }
 
 fn state_style(state: State) -> Style {
@@ -237,26 +255,26 @@ fn list_line(filter: &Filter, selected: bool, width: usize) -> Line<'static> {
         State::Confirmed => "actif".into(),
         State::Off(_) => "désactivé".into(),
     };
-    let blocked = filter.blocked.map_or_else(|| "?".into(), |count| count.to_string());
-    let blocked = match filter.state {
-        State::Off(_) => String::new(),
-        _ => format!("{blocked} bloqués"),
+    let blocked = match filter.blocked {
+        _ if !is_on(filter) => String::new(),
+        Some(count) => format!("{count} bloqués"),
+        None => "? bloqués".into(),
     };
-    let right = format!("  {state:<10}{blocked:>14}");
+    let right = Span::styled(format!("  {blocked:>14}  {state:>9}"), style);
     let (arrow, arrow_style) = match &filter.rule {
-        Rule::Traffic { direction: netscope_proto::Direction::In, .. } => ("↓ ", RECEIVED.text),
+        Rule::Traffic { direction: Direction::In, .. } => ("↓ ", RECEIVED.text),
         Rule::Traffic { .. } => ("↑ ", SENT.text),
-        Rule::Program { .. } => ("◆ ", STRONG),
+        Rule::Program { .. } => ("◆ ", ACCENT),
     };
-    let room = width.saturating_sub(6 + right.chars().count());
-    let text = shorten(&label(&filter.rule), room);
-    Line::from(vec![
-        Span::styled(if selected { "▸ " } else { "  " }, STRONG),
-        Span::styled("● ", style),
-        Span::styled(arrow, if let State::Off(_) = filter.state { DIM } else { arrow_style }),
-        Span::styled(format!("{text:<room$}"), if selected { STRONG } else { Style::new() }),
-        Span::styled(right, style),
-    ])
+    let on = is_on(filter);
+    let text = shorten(&label(&filter.rule), width.saturating_sub(6 + right.width()));
+    let left = vec![
+        marker(selected),
+        Span::styled(if on { "● " } else { "○ " }, style),
+        Span::styled(arrow, if on { arrow_style } else { DIM }),
+        Span::styled(text, if selected { STRONG } else { Style::new() }),
+    ];
+    row(left, vec![right], width, selected)
 }
 
 fn describe_filter(filter: &Filter) -> Vec<Line<'static>> {
@@ -281,22 +299,22 @@ fn describe_filter(filter: &Filter) -> Vec<Line<'static>> {
     if let Rule::Program { .. } = filter.rule {
         lines.push(Line::styled("Vaut pour ce fichier : pas pour une copie placée ailleurs.", DIM));
     }
-    let mut keys = match filter.state {
+    let mut actions = match filter.state {
         State::Trial { .. } => vec![("Entrée", "garder"), ("espace", "désactiver")],
         State::Confirmed => vec![("espace", "désactiver")],
         State::Off(_) => vec![("espace", "activer")],
     };
-    keys.push(("Suppr", "supprimer"));
-    lines.push(Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
-        [Span::styled(format!("{key} "), STRONG), Span::styled(format!("{action}   "), DIM)]
-    })));
+    actions.push(("Suppr", "supprimer"));
+    lines.push(Line::default());
+    // One on each line: a key is never cut from what it does.
+    lines.extend(actions.iter().map(|action| keys(&[*action])));
     lines
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use netscope_proto::{Cause, Direction, Kind, Mode, Refusal};
+    use netscope_proto::{Cause, Kind, Mode, Refusal};
     use ratatui::crossterm::event::KeyModifiers;
 
     pub fn filter(id: u64, state: State) -> Filter {

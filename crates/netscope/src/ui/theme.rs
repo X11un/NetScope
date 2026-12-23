@@ -3,27 +3,32 @@
 //! Green, orange and red are only for states. Colours come from the 256-colour
 //! palette, which nearly every terminal has; crossterm honours `NO_COLOR`.
 
+use std::ops::Range;
+
 use ratatui::Frame;
-use ratatui::layout::{Margin, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::text::{Unit, rate};
 
-pub const GOOD: Style = Style::new().fg(Color::Green);
-pub const WARNING: Style = Style::new().fg(Color::Indexed(208));
+pub const ACCENT: Style = Style::new().fg(Color::Indexed(111)).add_modifier(Modifier::BOLD);
+pub const GOOD: Style = Style::new().fg(Color::Indexed(78));
+pub const WARNING: Style = Style::new().fg(Color::Indexed(215));
 pub const BAD: Style = Style::new().fg(Color::Indexed(203)).add_modifier(Modifier::BOLD);
-/// Secondary text, borders and axes.
-pub const DIM: Style = Style::new().fg(Color::Indexed(244));
+/// Secondary text and axes.
+pub const DIM: Style = Style::new().fg(Color::Indexed(245));
 pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
-pub const ACTIVE_TAB: Style =
-    Style::new().fg(Color::Indexed(255)).bg(Color::Indexed(238)).add_modifier(Modifier::BOLD);
+/// The current tab, and the field being typed.
+pub const ACTIVE: Style =
+    Style::new().fg(Color::Indexed(234)).bg(Color::Indexed(111)).add_modifier(Modifier::BOLD);
+/// Under the selected row. It sets both colours, for light terminals too.
+pub const SELECTED: Style = Style::new().fg(Color::Indexed(255)).bg(Color::Indexed(237));
+const BORDER: Style = Style::new().fg(Color::Indexed(240));
 
-/// Of the frame of every page.
-pub const FRAME_WIDTH: u16 = 75;
-
-pub const GRAPH_ROWS: usize = 5;
+/// From this width, two panels stand side by side.
+pub const WIDE: u16 = 104;
 
 /// One direction of the traffic.
 pub struct Way {
@@ -31,13 +36,13 @@ pub struct Way {
     pub arrow: &'static str,
     pub text: Style,
     /// Of the graph, from bottom to top.
-    pub shades: [Color; GRAPH_ROWS],
+    pub shades: [Color; 5],
 }
 
 pub const RECEIVED: Way = Way {
-    title: "↓ Réception",
+    title: "Réception",
     arrow: "↓",
-    text: Style::new().fg(Color::Indexed(44)).add_modifier(Modifier::BOLD),
+    text: Style::new().fg(Color::Indexed(80)).add_modifier(Modifier::BOLD),
     shades: [
         Color::Indexed(30),
         Color::Indexed(37),
@@ -48,7 +53,7 @@ pub const RECEIVED: Way = Way {
 };
 
 pub const SENT: Way = Way {
-    title: "↑ Envoi    ",
+    title: "Envoi",
     arrow: "↑",
     text: Style::new().fg(Color::Indexed(177)).add_modifier(Modifier::BOLD),
     shades: [
@@ -60,49 +65,182 @@ pub const SENT: Way = Way {
     ],
 };
 
-/// The rounded frame of every page: `╭─ title ───╮`.
-pub fn frame<'a>(title: Vec<Span<'a>>) -> Block<'a> {
-    let mut line = vec![Span::styled("─ ", DIM)];
-    line.extend(title);
-    line.push(Span::raw(" "));
-    Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Line::from(line))
+/// What a click does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Page(usize),
+    /// A row of the list of the page.
+    Row(usize),
+    /// A row of the list of programs, shown on another page.
+    Program(usize),
 }
 
-/// The part of the page where frames go.
-pub fn page(area: Rect) -> Rect {
-    let width = area.width.saturating_sub(2).min(FRAME_WIDTH);
-    Rect { x: area.x + 1, width, ..area }.intersection(area)
+/// The places of the last screen that can be clicked.
+pub type Clicks = Vec<(Rect, Target)>;
+
+/// A rounded panel, with its title and what goes in the opposite corner.
+/// Returns the inside.
+pub fn panel(target: &mut Frame, area: Rect, title: Line<'static>, corner: Line<'static>) -> Rect {
+    let pad = |line: Line<'static>| {
+        let mut spans = vec![Span::raw(" ")];
+        spans.extend(line.spans);
+        spans.push(Span::raw(" "));
+        Line::from(spans).style(line.style)
+    };
+    // In a narrow window the title is worth more than the corner.
+    let both = title.width() + corner.width() + 8 <= usize::from(area.width);
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(BORDER)
+        .title_top(pad(title));
+    if both && corner.width() > 0 {
+        block = block.title_top(pad(corner).alignment(Alignment::Right));
+    }
+    target.render_widget(block, area);
+    area.inner(Margin::new(2, 1))
 }
 
-/// A frame as high as its text.
-pub fn text_frame(target: &mut Frame, area: Rect, title: &'static str, lines: Vec<Line<'static>>) {
-    let width = usize::from(area.width.saturating_sub(4)).max(1);
-    let count: usize = lines.iter().map(|line| line.width().div_ceil(width).max(1)).sum();
-    let height = u16::try_from(count).unwrap_or(u16::MAX).saturating_add(2);
-    let place = Rect { height, ..area }.intersection(area);
-    target.render_widget(frame(vec![Span::styled(title, STRONG)]), place);
-    target.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        place.inner(Margin::new(2, 1)),
-    );
+pub fn title(text: &'static str) -> Line<'static> {
+    Line::styled(text, ACCENT)
 }
 
-/// Both rates of a line: "  ↓ 88,3 ko/s  ↑ 1,0 ko/s". None is not zero.
-pub fn amount(received: Option<f64>, sent: Option<f64>, unit: Unit) -> [Span<'static>; 2] {
+/// Lines that `text` takes in a panel of this width, borders included.
+pub fn wrapped_height(text: &[Line], width: u16) -> u16 {
+    let width = usize::from(width.saturating_sub(4)).max(1);
+    let count: usize = text.iter().map(|line| line.width().div_ceil(width).max(1)).sum();
+    u16::try_from(count).unwrap_or(u16::MAX).saturating_add(2)
+}
+
+/// A panel as high as its text. Returns what is left under it.
+pub fn text_panel(
+    target: &mut Frame,
+    area: Rect,
+    name: &'static str,
+    text: Vec<Line<'static>>,
+) -> Rect {
+    let height = wrapped_height(&text, area.width).min(area.height);
+    let inside = panel(target, Rect { height, ..area }, title(name), Line::default());
+    target.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), inside);
+    Rect { y: area.y + height, height: area.height - height, ..area }
+}
+
+/// A list and its details: side by side in a wide window, one above the other
+/// in a narrow one, and only the list in a small one. `wanted` is the height
+/// that the list needs.
+pub fn split(area: Rect, wanted: u16, details: u16) -> (Rect, Option<Rect>) {
+    if area.width >= WIDE {
+        let [list, side] =
+            Layout::horizontal([Constraint::Percentage(54), Constraint::Percentage(46)])
+                .areas(area);
+        return (list, Some(side));
+    }
+    if area.height < details + 4 {
+        return (area, None);
+    }
+    let height = wanted.min(area.height - details).min((area.height / 2).max(4));
+    let below = Rect { y: area.y + height, height: area.height - height, ..area };
+    (Rect { height, ..area }, Some(below))
+}
+
+/// A row with its text on the left and the rest on the right.
+pub fn row(
+    left: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    width: usize,
+    selected: bool,
+) -> Line<'static> {
+    let used: usize = left.iter().chain(&right).map(Span::width).sum();
+    let mut spans = left;
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    spans.extend(right);
+    Line::from(spans).style(if selected { SELECTED } else { Style::new() })
+}
+
+pub fn marker(selected: bool) -> Span<'static> {
+    if selected { Span::styled("▌ ", ACCENT) } else { Span::raw("  ") }
+}
+
+/// Both rates of a row: "  ↓ 88,3 ko/s  ↑ 1,0 ko/s". None is not zero. In a
+/// narrow row, the name is worth more than the rates.
+pub fn amount(
+    received: Option<f64>,
+    sent: Option<f64>,
+    unit: Unit,
+    width: usize,
+) -> Vec<Span<'static>> {
+    const NAME: usize = 14;
     let wide = unit.rate_width();
-    [(&RECEIVED, received), (&SENT, sent)].map(|(way, value)| {
-        let style = if value.is_some_and(|rate| rate > 0.0) { way.text } else { DIM };
-        let text = value.map_or_else(|| "—".into(), |value| rate(value, unit));
-        Span::styled(format!("  {} {text:>wide$}", way.arrow), style)
-    })
+    let shown = (width.saturating_sub(NAME) / (wide + 4)).min(2);
+    let rates = [(&RECEIVED, received), (&SENT, sent)].into_iter().take(shown);
+    rates
+        .map(|(way, value)| {
+            let style = if value.is_some_and(|rate| rate > 0.0) { way.text } else { DIM };
+            let text = match value {
+                None => "—".into(),
+                // Many rows are quiet: they must not hide the others.
+                Some(0.0) => "0".into(),
+                Some(value) => rate(value, unit),
+            };
+            Span::styled(format!("  {} {text:>wide$}", way.arrow), style)
+        })
+        .collect()
+}
+
+/// Columns left by `right` in a row.
+pub fn room(width: usize, right: &[Span]) -> usize {
+    width.saturating_sub(right.iter().map(Span::width).sum())
+}
+
+const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+
+/// The last seconds on one line, the present on the right, each compared with
+/// the highest one. `at` gives the rate of each age.
+pub fn sparkline(at: impl Fn(usize) -> Option<f64>, width: usize) -> Span<'static> {
+    // Under 1 ko/s everything looks quiet.
+    let top = (0..width).filter_map(&at).fold(1000.0, f64::max);
+    let bars = (0..width).rev().map(|age| match at(age) {
+        Some(rate) if rate > 0.0 => BARS[((rate / top * 8.0).ceil() as usize).clamp(1, 8)],
+        _ => ' ',
+    });
+    Span::styled(bars.collect::<String>(), Style::new().fg(Color::Indexed(67)))
 }
 
 /// Which items of a long list to show in `height` lines, so that the selected
 /// one is visible, and how many are hidden. If some are, one line is kept to
 /// tell it.
-pub fn window(total: usize, selected: usize, height: usize) -> (std::ops::Range<usize>, usize) {
+pub fn window(total: usize, selected: usize, height: usize) -> (Range<usize>, usize) {
     let room = if total > height && height >= 2 { height - 1 } else { height };
     let first = (selected + 1).saturating_sub(room).min(total);
     let last = first.saturating_add(room).min(total);
     (first..last, total - (last - first))
+}
+
+/// A list in a panel already drawn: the rows around the selected one, how many
+/// are hidden, and where to click.
+pub fn list(
+    target: &mut Frame,
+    inside: Rect,
+    (total, selected, what): (usize, usize, &str),
+    row: impl Fn(usize) -> Line<'static>,
+    click: impl Fn(usize) -> Target,
+    clicks: &mut Clicks,
+) {
+    let (shown, hidden) = window(total, selected, inside.height.into());
+    let mut lines = Vec::new();
+    for (i, y) in shown.zip(inside.y..inside.bottom()) {
+        lines.push(row(i));
+        clicks.push((Rect { y, height: 1, ..inside }, click(i)));
+    }
+    if hidden > 0 {
+        let plural = if hidden > 1 { "s" } else { "" };
+        lines.push(Line::styled(format!("  … {hidden} autre{plural} {what}{plural}"), DIM));
+    }
+    target.render_widget(Paragraph::new(lines), inside);
+}
+
+/// Keys and what they do, as in the footer.
+pub fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
+    Line::from_iter(keys.iter().flat_map(|(key, action)| {
+        [Span::styled(format!(" {key} "), ACCENT), Span::styled(format!("{action}  "), DIM)]
+    }))
 }

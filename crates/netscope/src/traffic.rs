@@ -1,12 +1,12 @@
-//! Rates of each card over the last minute, computed from the kernel counters.
+//! Recent rates of each card, computed from the kernel counters.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use crate::link::Link;
 
-/// Seconds kept, and columns of the graph.
-pub const HISTORY: usize = 60;
+/// Seconds kept: a graph shows two of them in each column.
+const HISTORY: usize = 600;
 
 /// Bytes per second, one value per second, the present first.
 #[derive(Debug, Default)]
@@ -17,13 +17,14 @@ impl Rates {
         self.0.front().copied()
     }
 
-    pub fn average(&self) -> Option<f64> {
-        let count = self.0.len() as f64;
-        (!self.0.is_empty()).then(|| self.0.iter().sum::<f64>() / count)
+    /// Over the last `seconds`, as `maximum`.
+    pub fn average(&self, seconds: usize) -> Option<f64> {
+        let count = self.0.len().min(seconds);
+        (count > 0).then(|| self.0.iter().take(count).sum::<f64>() / count as f64)
     }
 
-    pub fn maximum(&self) -> Option<f64> {
-        self.0.iter().copied().reduce(f64::max)
+    pub fn maximum(&self, seconds: usize) -> Option<f64> {
+        self.0.iter().take(seconds).copied().reduce(f64::max)
     }
 
     /// The rate `age` seconds ago, if it was measured.

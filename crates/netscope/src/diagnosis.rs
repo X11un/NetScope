@@ -151,7 +151,17 @@ pub struct Explanation {
     pub mark: Mark,
     pub verdict: String,
     pub advice: Vec<&'static str>,
-    pub rows: Vec<(Mark, &'static str, String)>,
+    pub rows: Vec<Row>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Row {
+    pub mark: Mark,
+    /// Of the chain, from the card to the names.
+    pub link: &'static str,
+    pub subject: String,
+    /// Can be empty.
+    pub state: String,
 }
 
 fn milliseconds(time: Duration) -> String {
@@ -163,37 +173,35 @@ fn milliseconds(time: Duration) -> String {
     format!("{value:.decimals$} ms").replace('.', ",")
 }
 
+fn row(link: &'static str, subject: &str, (mark, state): (Mark, String)) -> Row {
+    Row { mark, link, subject: subject.into(), state }
+}
+
 fn describe_card(card: &Card) -> (Mark, String) {
     let (mark, state) = match card.state {
         State::Connected => (Mark::Good, "connectée"),
         State::NoSignal => (Mark::Failure, "sans signal"),
         State::Disabled => (Mark::Failure, "désactivée"),
     };
-    (mark, format!("{} {state}", card.name))
+    (mark, state.into())
 }
 
-fn describe_gateway(address: IpAddr, gateway: Gateway, internet: bool) -> (Mark, String) {
+fn describe_gateway(gateway: Gateway, internet: bool) -> (Mark, String) {
     match gateway {
-        Gateway::Answers(time) => {
-            (Mark::Good, format!("{address} répond en {}", milliseconds(time)))
-        }
-        Gateway::Present => (Mark::Good, format!("{address} présente, ignore les pings")),
+        Gateway::Answers(time) => (Mark::Good, format!("répond en {}", milliseconds(time))),
+        Gateway::Present => (Mark::Good, "présente, ignore les pings".into()),
         // The Internet answers through it: it works.
-        Gateway::Absent | Gateway::Silent if internet => {
-            (Mark::Good, format!("{address} ignore les pings"))
-        }
-        Gateway::Absent => (Mark::Failure, format!("{address} absente du réseau local")),
-        Gateway::Silent => (Mark::Doubt, format!("{address} ne répond pas")),
+        Gateway::Absent | Gateway::Silent if internet => (Mark::Good, "ignore les pings".into()),
+        Gateway::Absent => (Mark::Failure, "absente du réseau local".into()),
+        Gateway::Silent => (Mark::Doubt, "ne répond pas".into()),
     }
 }
 
-fn describe_dns(server: &str, dns: Dns) -> (Mark, String) {
+fn describe_dns(dns: Dns) -> (Mark, String) {
     match dns {
-        Dns::Answers(time) => (Mark::Good, format!("{server} répond en {}", milliseconds(time))),
-        Dns::Fails(code) => {
-            (Mark::Failure, format!("{server} répond, mais ne trouve rien (code {code})"))
-        }
-        Dns::Silent => (Mark::Failure, format!("{server} ne répond pas")),
+        Dns::Answers(time) => (Mark::Good, format!("répond en {}", milliseconds(time))),
+        Dns::Fails(code) => (Mark::Failure, format!("répond, mais ne trouve rien (code {code})")),
+        Dns::Silent => (Mark::Failure, "ne répond pas".into()),
     }
 }
 
@@ -284,40 +292,33 @@ pub fn explain(report: &Report) -> Explanation {
         cards = report.cards.iter().take(4).collect();
     }
     if cards.is_empty() {
-        rows.push((Mark::Failure, "Carte", "aucune".into()));
+        rows.push(row("Carte", "aucune", (Mark::Failure, String::new())));
     }
-    rows.extend(cards.into_iter().map(|card| {
-        let (mark, text) = describe_card(card);
-        (mark, "Carte", text)
-    }));
+    rows.extend(cards.into_iter().map(|card| row("Carte", &card.name, describe_card(card))));
 
     for (_, way) in &ways {
         let Some(way) = way else { continue };
         rows.push(match way.gateway {
             Some((address, gateway)) => {
-                let (mark, text) = describe_gateway(address, gateway, way.internet.is_some());
-                (mark, "Passerelle", text)
+                let state = describe_gateway(gateway, way.internet.is_some());
+                row("Passerelle", &address.to_string(), state)
             }
-            None => (Mark::Unknown, "Passerelle", format!("inutile sur {}", way.card.name)),
+            None => row("Passerelle", "inutile", (Mark::Unknown, format!("sur {}", way.card.name))),
         });
     }
     if report.v4.is_none() && report.v6.is_none() {
-        rows.push((Mark::Failure, "Passerelle", "aucune".into()));
+        rows.push(row("Passerelle", "aucune", (Mark::Failure, String::new())));
     }
 
     for (name, way) in &ways {
-        rows.push(match way.as_ref().map(|way| way.internet) {
-            Some(Some(time)) => {
-                (Mark::Good, "Internet", format!("{name} répond en {}", milliseconds(time)))
-            }
-            Some(None) => (Mark::Failure, "Internet", format!("{name} ne répond pas")),
-            None => (Mark::Unknown, "Internet", format!("{name} absent")),
-        });
+        let state = match way.as_ref().map(|way| way.internet) {
+            Some(Some(time)) => (Mark::Good, format!("répond en {}", milliseconds(time))),
+            Some(None) => (Mark::Failure, "ne répond pas".into()),
+            None => (Mark::Unknown, "absent".into()),
+        };
+        rows.push(row("Internet", name, state));
     }
-    rows.extend(report.dns.iter().map(|(server, dns)| {
-        let (mark, text) = describe_dns(server, *dns);
-        (mark, "DNS", text)
-    }));
+    rows.extend(report.dns.iter().map(|(server, dns)| row("DNS", server, describe_dns(*dns))));
     Explanation { mark, verdict, advice, rows }
 }
 
@@ -386,7 +387,7 @@ pub mod tests {
         for gateway in [Gateway::Absent, Gateway::Silent, Gateway::Present] {
             let explanation = explain(&report(way(gateway, true), Dns::Answers(FAST)));
             assert_eq!(explanation.mark, Mark::Good);
-            assert!(explanation.rows.iter().all(|(mark, _, _)| *mark != Mark::Failure));
+            assert!(explanation.rows.iter().all(|row| row.mark != Mark::Failure));
         }
     }
 
@@ -406,8 +407,8 @@ pub mod tests {
     fn print_the_diagnosis() {
         let explanation = explain(&run().unwrap());
         println!("{} {}", explanation.verdict, explanation.advice.join(" "));
-        for (mark, name, text) in explanation.rows {
-            println!("{mark:?} {name} {text}");
+        for Row { mark, link, subject, state } in explanation.rows {
+            println!("{mark:?} {link} {subject} {state}");
         }
     }
 }

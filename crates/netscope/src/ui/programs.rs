@@ -2,19 +2,19 @@
 
 use netscope_proto::{Programs, Protocol, Request, Rule};
 use ratatui::Frame;
-use ratatui::layout::{Margin, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
-use super::theme::{DIM, FRAME_WIDTH, STRONG, WARNING, amount, frame, window};
+use super::theme::{
+    ACCENT, Clicks, DIM, STRONG, Target, WARNING, amount, list, marker, panel, room, row,
+    sparkline, split, title,
+};
 use crate::gap::Gap;
-use crate::programs::{Activity, Exchange, Identity, Owner, Program, Volume};
+use crate::programs::{Activity, Exchange, Identity, Owner, Program};
 use crate::service::Failure;
-use crate::text::{Unit, escape, shorten};
-
-/// Under this height only the programs are shown, without their addresses.
-const BOTH_FRAMES: u16 = 10;
+use crate::text::{Unit, escape, shorten, size};
 
 #[derive(Default)]
 pub struct View {
@@ -72,7 +72,10 @@ impl View {
 
     pub fn select(&mut self, down: bool) {
         let position = self.position();
-        let wanted = if down { position + 1 } else { position.saturating_sub(1) };
+        self.pick(if down { position + 1 } else { position.saturating_sub(1) });
+    }
+
+    pub fn pick(&mut self, wanted: usize) {
         if let Some(program) = self.activity.programs.get(wanted) {
             self.selected = Some(program.identity.clone());
         }
@@ -91,13 +94,10 @@ impl View {
     fn doubts(&self, width: usize, unit: Unit) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         if let Some([received, sent]) = self.gap.unexplained() {
-            let volume = Volume {
-                received_bytes_per_second: Some(received),
-                sent_bytes_per_second: Some(sent),
-                ..Volume::default()
-            };
-            let text = shorten("▲ Sans programme connu", room(width, unit));
-            lines.push(row(vec![Span::styled(text, WARNING)], &volume, width, unit));
+            let rates = amount(Some(received), Some(sent), unit, width);
+            let room = room(width, &rates);
+            let text = Span::styled(shorten("▲ Sans programme connu", room), WARNING);
+            lines.push(row(vec![text], rates, width, false));
         }
         if !self.activity.complete && self.activity.is_read() {
             let text = "▲ Liste incomplète : trop d'échanges à suivre";
@@ -106,135 +106,133 @@ impl View {
         lines
     }
 
-    pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit) {
-        let area =
-            Rect { x: area.x + 1, width: area.width.saturating_sub(2).min(FRAME_WIDTH), ..area }
-                .intersection(area);
-        let programs = &self.activity.programs;
-        let message = match &self.last {
-            None => Some(("Lecture…".into(), DIM)),
-            Some(Err(failure)) => Some((format!("▲ {failure}."), WARNING)),
-            Some(Ok(())) if programs.is_empty() => {
-                Some(("Aucun programme n'a utilisé le réseau depuis une minute.".into(), DIM))
+    /// What to show instead of the list.
+    fn message(&self) -> Option<Line<'static>> {
+        match &self.last {
+            None => Some(Line::styled("Lecture…", DIM)),
+            Some(Err(failure)) => Some(Line::styled(format!("▲ {failure}."), WARNING)),
+            Some(Ok(())) if self.activity.programs.is_empty() => {
+                let text = "Aucun programme n'a utilisé le réseau depuis une minute.";
+                Some(Line::styled(text, DIM))
             }
             Some(Ok(())) => None,
-        };
-        if let Some((text, style)) = message {
-            let place = Rect { height: 4, ..area }.intersection(area);
-            let mut text = vec![Line::styled(text, style)];
-            text.extend(self.doubts(place.width.saturating_sub(4).into(), unit));
-            target.render_widget(frame(vec![Span::styled("Programmes", STRONG)]), place);
-            target.render_widget(
-                Paragraph::new(text).wrap(Wrap { trim: true }),
-                place.inner(Margin::new(2, 1)),
-            );
-            return;
-        }
-
-        let selected = self.position();
-        let width = usize::from(area.width.saturating_sub(4));
-        let warning = lines(self.doubts(width, unit).len());
-        let wanted = lines(programs.len()) + 2 + warning;
-        let height =
-            if area.height < BOTH_FRAMES { area.height } else { wanted.min(area.height / 2) };
-        let top = Rect { height, ..area }.intersection(area);
-        self.draw_programs(target, top, selected, unit);
-        if area.height >= BOTH_FRAMES
-            && let Some(program) = programs.get(selected)
-        {
-            let left = area.height - height;
-            let bottom = Rect {
-                y: area.y + height,
-                height: left.min(lines(program.peers.len()) + 3),
-                ..area
-            };
-            draw_peers(target, bottom, program, unit);
         }
     }
 
-    fn draw_programs(&self, target: &mut Frame, area: Rect, selected: usize, unit: Unit) {
+    /// The list, without details nor selection, for another page.
+    pub fn draw_busiest(&self, target: &mut Frame, area: Rect, unit: Unit, clicks: &mut Clicks) {
+        self.draw_list(target, area, "Programmes", unit, None, clicks);
+    }
+
+    fn draw_list(
+        &self,
+        target: &mut Frame,
+        area: Rect,
+        name: &'static str,
+        unit: Unit,
+        selected: Option<usize>,
+        clicks: &mut Clicks,
+    ) {
         let programs = &self.activity.programs;
-        let inside = area.inner(Margin::new(2, 1));
-        let doubts = self.doubts(inside.width.into(), unit);
-        let height = usize::from(inside.height).saturating_sub(doubts.len());
-        let (shown, hidden) = window(programs.len(), selected, height);
+        let corner = if programs.is_empty() {
+            Line::default()
+        } else {
+            Line::styled(format!("{} depuis une minute", programs.len()), DIM)
+        };
+        let inside = panel(target, area, title(name), corner);
         let width = usize::from(inside.width);
-        let mut lines: Vec<Line> =
-            shown.map(|i| program_line(&programs[i], i == selected, width, unit)).collect();
-        lines.extend(others(hidden, "programme"));
-        lines.extend(doubts);
-        target.render_widget(frame(vec![Span::styled("Programmes", STRONG)]), area);
-        target.render_widget(Paragraph::new(lines), inside);
+        let mut below = self.doubts(width, unit);
+        if let Some(message) = self.message() {
+            below.insert(0, message);
+            target.render_widget(Paragraph::new(below).wrap(Wrap { trim: true }), inside);
+            return;
+        }
+        let [rows, notes] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(count_lines(below.len()))])
+                .areas(inside);
+        let line = |i: usize| program_line(&programs[i], Some(i) == selected, width, unit);
+        let what = (programs.len(), selected.unwrap_or(0), "programme");
+        let click = |i| if selected.is_some() { Target::Row(i) } else { Target::Program(i) };
+        list(target, rows, what, line, click, clicks);
+        target.render_widget(Paragraph::new(below), notes);
+    }
+
+    pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit, clicks: &mut Clicks) {
+        let programs = &self.activity.programs;
+        let selected = self.position();
+        let Some(program) = programs.get(selected) else {
+            let height = area.height.min(6);
+            self.draw_list(target, Rect { height, ..area }, "Programmes", unit, None, clicks);
+            return;
+        };
+        let doubts = self.doubts(area.width.into(), unit).len();
+        let wanted = count_lines(programs.len() + doubts) + 2;
+        let (top, side) = split(area, wanted, 9);
+        self.draw_list(target, top, "Programmes", unit, Some(selected), clicks);
+        if let Some(side) = side {
+            draw_details(target, side, program, unit);
+        }
     }
 }
 
-fn lines(count: usize) -> u16 {
+fn count_lines(count: usize) -> u16 {
     u16::try_from(count).unwrap_or(u16::MAX - 8).min(u16::MAX - 8)
 }
 
-fn others(hidden: usize, what: &str) -> Option<Line<'static>> {
-    let plural = if hidden > 1 { "s" } else { "" };
-    (hidden > 0).then(|| Line::styled(format!("  … {hidden} autre{plural} {what}{plural}"), DIM))
-}
-
-/// `text` on the left, both rates on the right.
-fn row(text: Vec<Span<'static>>, volume: &Volume, width: usize, unit: Unit) -> Line<'static> {
-    let used: usize = text.iter().map(Span::width).sum();
-    let rates = 2 * (unit.rate_width() + 4);
-    let mut spans = text;
-    spans.push(Span::raw(" ".repeat(width.saturating_sub(used + rates))));
-    spans.extend(amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit));
-    Line::from(spans)
-}
-
-/// Columns left for the text of a row.
-fn room(width: usize, unit: Unit) -> usize {
-    width.saturating_sub(2 * (unit.rate_width() + 4))
-}
-
 fn program_line(program: &Program, selected: bool, width: usize, unit: Unit) -> Line<'static> {
+    const SPARK: usize = 12;
     let owner = match program.identity.owner {
         Owner::User => "",
         Owner::System => "  système",
         Owner::Kernel => "  noyau",
     };
-    let label = shorten(
-        &program.identity.label(),
-        room(width, unit).saturating_sub(2 + owner.chars().count()),
-    );
-    let text = vec![
-        Span::styled(if selected { "▸ " } else { "  " }, STRONG),
+    let volume = &program.volume;
+    let mut right =
+        amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit, width);
+    if room(width, &right) >= 24 + SPARK {
+        right.insert(0, sparkline(|age| program.recent.get(age).copied(), SPARK));
+    }
+    let room = room(width, &right);
+    let label = shorten(&program.identity.label(), room.saturating_sub(2 + owner.chars().count()));
+    let left = vec![
+        marker(selected),
         Span::styled(label, if selected { STRONG } else { Style::new() }),
         Span::styled(owner, DIM),
     ];
-    row(text, &program.volume, width, unit)
+    row(left, right, width, selected)
 }
 
-fn draw_peers(target: &mut Frame, area: Rect, program: &Program, unit: Unit) {
-    let inside = area.inner(Margin::new(2, 1));
+fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit) {
+    let name = shorten(&program.identity.label(), usize::from(area.width) / 2);
+    let corner = match program.processes.as_slice() {
+        [only] => format!("processus {only}"),
+        several => format!("{} processus", several.len()),
+    };
+    let inside = panel(target, area, Line::styled(name, ACCENT), Line::styled(corner, DIM));
     let width = usize::from(inside.width);
-    let (shown, hidden) =
-        window(program.peers.len(), 0, usize::from(inside.height).saturating_sub(1));
+    let fact = |name: &str, text: String| {
+        Line::from(vec![Span::styled(format!("{name:<9}"), DIM), Span::raw(text)])
+    };
     // What the key b would block: a script shows its interpreter here.
-    let file = match &program.path {
-        Some(path) => format!("  fichier {}", escape(path.as_bytes())),
-        None => "  fichier inconnu : ne peut pas être bloqué".into(),
-    };
-    let mut lines = vec![Line::styled(shorten(&file, width), DIM)];
-    lines.extend(shown.map(|i| peer_line(&program.peers[i], width, unit)));
-    lines.extend(others(hidden, "adresse"));
-    let count = program.processes.len();
-    let processes = if count == 1 {
-        format!("  processus {}", program.processes[0])
-    } else {
-        format!("  {count} processus")
-    };
-    let title = vec![
-        Span::styled(shorten(&program.identity.label(), width / 2), STRONG),
-        Span::styled(processes, DIM),
+    let file = program
+        .path
+        .as_ref()
+        .map_or_else(|| "inconnu : ne peut pas être bloqué".into(), |path| escape(path.as_bytes()));
+    let volume = &program.volume;
+    let [received, sent] =
+        [volume.received_bytes, volume.sent_bytes].map(|bytes| size(bytes as f64));
+    let total = format!("↓ {received}  ↑ {sent}  avec ces adresses");
+    let facts = vec![
+        fact("Fichier", shorten(&file, width.saturating_sub(9))),
+        fact("Échangé", shorten(&total, width.saturating_sub(9))),
+        Line::default(),
     ];
-    target.render_widget(frame(title), area);
-    target.render_widget(Paragraph::new(lines), inside);
+    let [top, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(inside);
+    target.render_widget(Paragraph::new(facts), top);
+    let line = |i: usize| peer_line(&program.peers[i], width, unit);
+    let what = (program.peers.len(), 0, "adresse");
+    // The addresses cannot be selected.
+    list(target, rest, what, line, Target::Row, &mut Clicks::new());
 }
 
 fn peer_line(exchange: &Exchange, width: usize, unit: Unit) -> Line<'static> {
@@ -260,9 +258,11 @@ fn peer_line(exchange: &Exchange, width: usize, unit: Unit) -> Line<'static> {
         Protocol::Frame => "adresse inconnue".into(),
         _ => peer.address.to_string(),
     };
-    let address = shorten(&address, room(width, unit).saturating_sub(port.len() + 2));
-    let text = vec![Span::raw(format!("  {address}")), Span::styled(port, DIM)];
-    row(text, &exchange.volume, width, unit)
+    let volume = &exchange.volume;
+    let rates = amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit, width);
+    let room = room(width, &rates).saturating_sub(port.len());
+    let left = vec![Span::raw(shorten(&address, room)), Span::styled(port, DIM)];
+    row(left, rates, width, false)
 }
 
 #[cfg(test)]
