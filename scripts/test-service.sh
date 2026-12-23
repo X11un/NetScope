@@ -5,7 +5,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 bin=${BIN:-target/release}
-object=${OBJECT:-$(ls -t target/release/build/netscoped-*/out/filter.bpf.o 2>/dev/null | head -1)}
+object=${OBJECT:-$(ls -t target/release/build/netscoped-*/out/traffic.bpf.o 2>/dev/null | head -1)}
 [ "$(id -u)" = 0 ] || { echo "Ce test demande root."; exit 1; }
 [ -x "$bin/netscoped" ] && [ -f "$object" ] || { echo "Lancez d'abord : cargo build --release"; exit 1; }
 work=$(mktemp -d /run/netscope-test.XXXXXX) || exit 1
@@ -17,7 +17,12 @@ install -m 755 "$bin/netscope" "$work/netscope" || exit 1
 cleanup() {
     local pid
     for pid in "$work"/*.pid; do [ -f "$pid" ] && kill -KILL "$(cat "$pid")" 2>/dev/null; done
-    for n in 1 2 3 4 5; do ip netns del "nst$n-in" 2>/dev/null; ip netns del "nst$n-out" 2>/dev/null; done
+    for n in 1 2 3 4 5 6 7 8; do
+        for pid in $(ip netns pids "nst$n-in" 2>/dev/null; ip netns pids "nst$n-out" 2>/dev/null); do
+            kill -KILL "$pid" 2>/dev/null
+        done
+        ip netns del "nst$n-in" 2>/dev/null; ip netns del "nst$n-out" 2>/dev/null
+    done
     mountpoint -q "$work/bpf" && umount "$work/bpf"
     rm -rf "${work:?}"
 }
@@ -37,16 +42,26 @@ inside() { ip netns exec "nst$n-in" "$@"; }
 outside() { ip netns exec "nst$n-out" "$@"; }
 # From the outside to the inside, from a given address.
 reaches() { outside ping -c 2 -i 0.2 -W 1 -I "$1" "$2"; }
-client() { NETSCOPE_SOCKET="$work/$n.sock" setpriv --reuid=$user --clear-groups "$work/netscope" "$@"; }
-stranger() { local user=65534; client "$@"; }
-# Sends one raw request, as the interface does.
-ask() { printf '%s\n' "$1" | setpriv --reuid=$user --clear-groups ncat -U "$work/$n.sock"; }
-state() { ask '{"request":"status"}' | grep -q "$1"; }
-confirm() {
-    local id; id=$(ask '{"request":"status"}' | grep -o '"id":[0-9]*')
-    ask "{\"request\":\"confirm\",$id}" | grep -q '"state":"confirmed"'
+rescue() { NETSCOPE_SOCKET="$work/$n.sock" setpriv --reuid=$user --clear-groups "$work/netscope" secours; }
+# Sends one raw request, as the interface does. Shows the answer.
+ask() {
+    local answer
+    answer=$(printf '%s\n' "$1" | setpriv --reuid=$user --clear-groups ncat -U "$work/$n.sock")
+    echo "$answer"
+    [[ $answer == '{"status"'* || $answer == '{"programs"'* ]]
 }
-programs_list() { ask '{"request":"programs"}' | grep '^{"programs"'; }
+stranger() { local user=65534; "$@"; }
+# block DIRECTION CARD NETWORK PROTOCOL PORT, "" for any
+block() {
+    local rule="\"direction\":\"$1\",\"card\":\"$2\"" field
+    field=${3:+\"$3\"}; rule+=",\"network\":${field:-null}"
+    field=${4:+\"$4\"}; rule+=",\"protocol\":${field:-null},\"port\":${5:-null}"
+    ask "{\"request\":\"add\",\"rule\":{\"traffic\":{$rule}}}"
+}
+block_program() { ask "{\"request\":\"add\",\"rule\":{\"program\":{\"path\":\"$1\"}}}"; }
+act() { ask "{\"request\":\"$1\",\"id\":$2}"; } # act confirm|enable|disable|delete ID
+state() { ask '{"request":"status"}' | grep -q "$1"; }
+programs_list() { ask '{"request":"programs"}'; }
 xdp() { inside ip -d link show "$1" | grep -q "prog/xdp"; }
 
 network() { # a machine (in) and another one (out), joined by a virtual cable
@@ -61,7 +76,9 @@ network() { # a machine (in) and another one (out), joined by a virtual cable
     return 1
 }
 service() {
-    ip netns exec "nst$n-in" "$bin/netscoped" --uid $user --socket "$work/$n.sock" 2>&1 &
+    # "ip netns exec" gives a new /sys, without the list of security modules.
+    ip netns exec "nst$n-in" sh -c 'mount -t securityfs none /sys/kernel/security; exec "$@"' sh \
+        "$bin/netscoped" --uid $user --socket "$work/$n.sock" 2>&1 &
     echo $! >"$work/$n.pid"
     for _ in $(seq 50); do [ -S "$work/$n.sock" ] && return; sleep 0.05; done
 }
@@ -70,10 +87,10 @@ expiry() {
     local n=1 a=10.99.1; network || return; service
     check "au départ, tout passe" reaches $a.2 $a.1
     check "le service n'a que les capacités prévues" grep -q 'CapPrm:.000000c000001000' /proc/"$(cat "$work/1.pid")"/status
-    check "bloquer une adresse" client bloquer $a.2 card0
+    check "bloquer une adresse" block in card0 $a.2
     check "l'adresse est bloquée" not reaches $a.2 $a.1
     check "une autre adresse passe" reaches $a.3 $a.1
-    check "les paquets sont comptés" state '"blocked_packets":[1-9]'
+    check "les paquets sont comptés" state '"blocked":[1-9]'
     check "mode natif sur veth" state '"mode":"native"'
     sleep 14
     check "sans confirmation, tout repasse après 15 s" reaches $a.2 $a.1
@@ -86,48 +103,50 @@ confirmed() { # through a bridge, which has no native XDP, like eno1, and IPv6
     ip -n nst2-in link set br0 up; ip -n nst2-in addr add ${a}1/64 dev br0 nodad
     ip -n nst2-out addr add ${a}2/64 dev peer0 nodad; service; sleep 1
     check "IPv6 : au départ, tout passe" reaches ${a}2 ${a}1
-    check "IPv6 : bloquer" client bloquer ${a}2 br0
+    check "IPv6 : bloquer" block in br0 ${a}2
     check "mode générique sur un pont" state '"mode":"generic"'
-    check "confirmer" confirm
+    check "confirmer" act confirm 1
     check "IPv6 : l'adresse est bloquée" not reaches ${a}2 ${a}1
     sleep 14
     check "confirmé, le filtre tient après 15 s" not reaches ${a}2 ${a}1
-    check "commande de secours" client secours
+    check "commande de secours" rescue
     check "après le secours, tout repasse" reaches ${a}2 ${a}1
     check "plus rien dans le noyau (pont)" not xdp br0
+    check "un filtre désactivé se réactive" act enable 1
+    check "réactivé, il bloque" not reaches ${a}2 ${a}1
 }
 frozen() {
     local n=3 a=10.99.3; network || return; service
-    check "service figé : bloquer" client bloquer $a.2 card0
+    check "service figé : bloquer" block in card0 $a.2
     kill -STOP "$(cat "$work/3.pid")"
     check "service figé : l'adresse est bloquée" not reaches $a.2 $a.1
     sleep 14
     check "service figé : le noyau annule seul le filtre" reaches $a.2 $a.1
-    check "service figé : le secours donne la solution" refused "pkill -KILL" client secours
+    check "service figé : le secours donne la solution" refused "pkill -KILL" rescue
     kill -CONT "$(cat "$work/3.pid")"; sleep 0.3
     check "service réveillé : il retire le filtre" not xdp card0
 }
 refusals() {
     local n=4 a=10.99.4 before; network || return; service
-    check "un autre utilisateur est refusé" refused "refuse les demandes" stranger bloquer $a.2 card0
-    check "carte inconnue refusée" refused "carte réseau inconnue" client bloquer $a.2 rien0
+    check "un autre utilisateur est refusé" refused not_allowed stranger block in card0 $a.2
+    check "carte inconnue refusée" refused unknown_card block in rien0 $a.2
     mkdir "$work/bpf" && mount -t bpf bpf "$work/bpf"
-    bpftool prog load "$object" "$work/bpf/other" type xdp
-    nsenter --net=/run/netns/nst4-in bpftool net attach xdp pinned "$work/bpf/other" dev card0
+    bpftool prog loadall "$object" "$work/bpf/other"
+    nsenter --net=/run/netns/nst4-in bpftool net attach xdp pinned "$work/bpf/other/arriving" dev card0
     before=$(inside ip -d link show card0 | grep -o 'prog/xdp id [0-9]*')
     check "XDP d'un autre logiciel : en place" test -n "$before"
-    check "XDP d'un autre logiciel : NetScope refuse" refused "autre programme XDP" client bloquer $a.2 card0
+    check "XDP d'un autre logiciel : NetScope refuse" refused card_in_use block in card0 $a.2
     check "XDP d'un autre logiciel : intact" test "$before" = "$(inside ip -d link show card0 | grep -o 'prog/xdp id [0-9]*')"
     nsenter --net=/run/netns/nst4-in bpftool net detach xdp dev card0
     ip -n nst4-in link add link card0 name card0.5 type vlan id 5; ip -n nst4-out link add link peer0 name peer0.5 type vlan id 5
     ip -n nst4-in addr add 10.98.4.1/24 dev card0.5; ip -n nst4-out addr add 10.98.4.2/24 dev peer0.5
     ip -n nst4-in link set card0.5 up; ip -n nst4-out link set peer0.5 up
     check "VLAN : au départ, tout passe" reaches 10.98.4.2 10.98.4.1
-    check "VLAN : bloquer" client bloquer 10.98.4.2 card0
+    check "VLAN : bloquer" block in card0 10.98.4.2
     check "VLAN : l'adresse est bloquée" not reaches 10.98.4.2 10.98.4.1
-    check "VLAN : secours" client secours
-    check "service tué : bloquer" client bloquer $a.2 card0
-    check "service tué : confirmer" confirm
+    check "VLAN : secours" rescue
+    check "service tué : bloquer" block in card0 $a.2
+    check "service tué : confirmer" act confirm 4
     check "service tué : l'adresse est bloquée" not reaches $a.2 $a.1
     kill -KILL "$(cat "$work/4.pid")"; sleep 0.3
     check "service tué : tout repasse" reaches $a.2 $a.1
@@ -169,6 +188,7 @@ programs() {
     check "UDP IPv6 : réception exacte" listed 7003 true 700 0
     check "UDP IPv4 par un socket IPv6 : compté une fois" listed 7004 false 0 500
     check "le nom du programme est donné" grep -q '"name":"ncat"' "$work/programs.json"
+    check "le fichier du programme est donné" grep -q "\"path\":\"$(type -P ncat)\"" "$work/programs.json"
     check "la boucle locale est ignorée" not grep -q '"port":7005' "$work/programs.json"
     check "la liste est complète" grep -q '"complete":true' "$work/programs.json"
     exec 9>&-; sleep 11
@@ -176,9 +196,102 @@ programs() {
     [ -e "$work/failed" ] && cat "$work/programs.json"
 }
 
+connects() { # connects FROM ADDRESS PORT [ncat options]: FROM is inside or outside
+    local from=$1 address=$2 port=$3; shift 3
+    "$from" ncat -z -w 1 "$@" "$address" "$port"
+}
+egress() { inside bpftool net show dev card0 | grep -q "tcx/egress.*$1"; }
+ports() { # protocols, ports, networks, what leaves, and several filters at once
+    local n=6 a=10.99.6 port; network || return; service
+    for port in 8001 8002; do inside ncat -lk $a.1 $port >/dev/null & done
+    for port in 9001 9002; do outside ncat -lk $a.2 $port >/dev/null & done
+    sleep 0.5
+    check "ports : au départ, tout passe" eval "connects outside $a.1 8001 && connects outside $a.1 8002 && connects inside $a.2 9001 && connects inside $a.2 9002"
+    # Numbers 1 to 4. A small network inside a larger one keeps both rules.
+    check "bloquer un port et un réseau" block in card0 $a.0/24 tcp 8001
+    check "bloquer le ping d'une adresse" block in card0 $a.3 ping
+    check "port bloqué" not connects outside $a.1 8001
+    check "port bloqué, depuis l'adresse qui a aussi son filtre" not connects outside $a.1 8001 -s $a.3
+    check "autre port libre" connects outside $a.1 8002
+    check "ping bloqué" not reaches $a.3 $a.1
+    check "ping bloqué : TCP passe" connects outside $a.1 8002 -s $a.3
+    check "autre adresse : le ping passe" reaches $a.2 $a.1
+    check "la même règle deux fois est refusée" refused already_listed block in card0 $a.3 ping
+    check "sortie : bloquer un port" block out card0 $a.2 tcp 9001
+    check "sortie : port bloqué" not connects inside $a.2 9001
+    check "sortie : autre port libre" connects inside $a.2 9002
+    check "sortie : l'arrivée sur le même port passe" reaches $a.2 $a.1
+    check "désactiver un filtre" act disable 1
+    check "filtre désactivé : le port répond" connects outside $a.1 8001
+    check "les autres filtres restent" not reaches $a.3 $a.1
+    check "ajouter garde les compteurs" eval "block in card0 192.0.2.0/24 udp 53 | grep -q '\"ping\".*\"blocked\":[1-9]'"
+    check "sortie : retirer le seul filtre" act delete 3
+    check "sortie : plus rien dans le noyau" not egress leaving
+    # The tcx program of another software stays, before and after ours.
+    mkdir "$work/bpf6" && mount -t bpf bpf "$work/bpf6"
+    bpftool prog loadall "$object" "$work/bpf6/other"
+    nsenter --net=/run/netns/nst6-in bpftool net attach tcx_egress pinned "$work/bpf6/other/leaving" dev card0
+    check "tcx d'un autre logiciel : en place" egress leaving
+    check "tcx d'un autre logiciel : bloquer aussi" block out card0 $a.2 tcp 9001
+    check "tcx d'un autre logiciel : les deux" test "$(inside bpftool net show dev card0 | grep -c 'tcx/egress')" = 2
+    check "tcx d'un autre logiciel : le filtre agit" not connects inside $a.2 9001
+    check "secours" rescue
+    check "tcx d'un autre logiciel : intact" test "$(inside bpftool net show dev card0 | grep -c 'tcx/egress')" = 1
+    check "après le secours, tout passe" eval "connects outside $a.1 8001 && connects inside $a.2 9001 && reaches $a.3 $a.1"
+    nsenter --net=/run/netns/nst6-in bpftool net detach tcx_egress dev card0
+    umount "$work/bpf6"
+    check "carte non Ethernet refusée" refused unsupported_card block in lo "" tcp 1
+    ip -n nst6-in link add dummy0 type dummy; ip -n nst6-in link set dummy0 up
+    check "carte retirée : bloquer" block in dummy0 $a.9
+    ip -n nst6-in link del dummy0
+    check "carte retirée : c'est indiqué" state '"lost"'
+}
+# The hooks see the whole machine: these scenarios use their own copy of a
+# program, which nothing else runs.
+hooks() { bpftool prog show | grep -q "name deny_send"; }
+denied() {
+    local n=7 a=10.99.7 b=fd99:7:: file=$work/denied before; network || return; service
+    ip -n nst7-in link set lo up
+    ip -n nst7-in addr add ${b}1/64 dev card0 nodad; ip -n nst7-out addr add ${b}2/64 dev peer0 nodad
+    install -m 755 "$(type -P ncat)" "$file"
+    outside ncat -l $a.2 7101 --recv-only >"$work/received" &
+    outside ncat -lk $a.2 7102 >/dev/null & outside ncat -lk ${b}2 7103 >/dev/null &
+    inside ncat -lk 127.0.0.1 7104 >/dev/null &
+    mkfifo "$work/pipe7"; sleep 1
+    inside "$file" --send-only $a.2 7101 <"$work/pipe7" & exec 8>"$work/pipe7"
+    head -c 1000 /dev/zero >&8; sleep 0.5
+    check "programme : au départ, tout passe" test "$(wc -c <"$work/received")" = 1000
+    # As an update does: another file at the same path.
+    install -m 755 "$(type -P ncat)" "$file.new" && mv "$file.new" "$file"
+    check "programme : bloquer" block_program "$file"
+    head -c 1000 /dev/zero >&8; sleep 0.5
+    check "programme : connexion déjà ouverte coupée, malgré la mise à jour" test "$(wc -c <"$work/received")" = 1000
+    check "programme : nouvelle connexion refusée" not inside "$file" -z -w 1 $a.2 7102
+    check "programme : IPv6 refusé" not inside "$file" -z -w 1 ${b}2 7103
+    check "programme : UDP refusé" not eval "echo x | inside $file -u --send-only $a.2 7102"
+    check "programme : la boucle locale passe" inside "$file" -z -w 1 127.0.0.1 7104
+    check "programme : les autres passent" connects inside $a.2 7102
+    check "programme : tentatives comptées" state '"blocked":[1-9]'
+    exec 8>&-; sleep 14.5
+    check "programme : annulé après 15 s" inside "$file" -z -w 1 $a.2 7102
+    check "programme : l'annulation est indiquée" state not_confirmed
+}
+denied_frozen() {
+    local n=8 a=10.99.8 file=$work/denied8; network || return; service
+    install -m 755 "$(type -P ncat)" "$file"
+    outside ncat -lk $a.2 7102 >/dev/null & sleep 0.5
+    check "programme, service figé : bloquer" block_program "$file"
+    kill -STOP "$(cat "$work/8.pid")"
+    check "programme, service figé : bloqué" not inside "$file" -z -w 1 $a.2 7102
+    sleep 15
+    check "programme, service figé : le noyau annule seul" inside "$file" -z -w 1 $a.2 7102
+    kill -KILL "$(cat "$work/8.pid")"
+}
+
 # Independent networks, so at the same time.
-for scenario in expiry confirmed frozen refusals programs; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
+for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
 wait "${jobs[@]}"
-for scenario in expiry confirmed frozen refusals programs; do cat "$work/$scenario.log"; done
+for scenario in expiry confirmed frozen refusals programs ports denied denied_frozen; do cat "$work/$scenario.log"; done
+check "programmes : plus rien dans le noyau à la fin" not hooks
 if [ -e "$work/failed" ]; then echo "Au moins un essai a échoué."; exit 1; fi
 echo "Tous les essais ont réussi."
