@@ -2,17 +2,23 @@
 //!
 //! One connection carries one request and one response, each a line of JSON.
 
+mod rule;
+
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
+
+pub use rule::{Direction, Kind, MAX_PATH, Network, Rule, RuleError};
 
 pub const SOCKET: &str = "/run/netscope/netscoped.sock";
 /// Longest request.
 pub const MAX_LINE: usize = 4096;
 /// Longest answer.
-pub const MAX_ANSWER: usize = 1024 * 1024;
+pub const MAX_ANSWER: usize = 4 * 1024 * 1024;
 /// Most flows in an answer; the most recent ones are kept.
 pub const MAX_FLOWS: usize = 1024;
+/// Most filters, on or off.
+pub const MAX_FILTERS: usize = 32;
 /// A new filter is cancelled after this time if nobody confirms it.
 pub const TRIAL_SECONDS: u64 = 15;
 
@@ -20,18 +26,27 @@ pub const TRIAL_SECONDS: u64 = 15;
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Status {},
-    /// Drops what `address` sends to this machine through `card`, on trial.
-    Block {
-        address: IpAddr,
-        card: String,
+    /// Adds a filter and turns it on, on trial.
+    Add {
+        rule: Rule,
     },
-    /// Keeps the filter `id`. The number prevents confirming another filter
-    /// than the one the user saw.
+    /// Turns a filter on again, on trial.
+    Enable {
+        id: u64,
+    },
+    /// Ends the trial: the filter stays.
     Confirm {
         id: u64,
     },
-    /// Removes every filter from the kernel.
-    Disable {},
+    Disable {
+        id: u64,
+    },
+    /// Turns it off and forgets it.
+    Delete {
+        id: u64,
+    },
+    /// The rescue: turns everything off.
+    DisableAll {},
     /// Which program uses the network. The first request starts the counting.
     Programs {},
 }
@@ -46,21 +61,24 @@ pub enum Response {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
-    pub filter: Option<Filter>,
+    /// Oldest first.
+    pub filters: Vec<Filter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Filter {
+    /// Never used again for another filter.
     pub id: u64,
-    pub address: IpAddr,
-    pub card: String,
-    pub mode: Mode,
+    pub rule: Rule,
+    /// For what arrives only.
+    pub mode: Option<Mode>,
     pub state: State,
-    /// Null if the kernel could not tell.
-    pub blocked_packets: Option<u64>,
+    /// Since it was last turned on: packets, or attempts of a program. Null if
+    /// the kernel could not tell.
+    pub blocked: Option<u64>,
 }
 
-/// Where the kernel runs the filter.
+/// Where the kernel runs a filter on what arrives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
@@ -83,7 +101,8 @@ pub enum State {
 pub enum Cause {
     Requested,
     NotConfirmed,
-    CardRemoved,
+    /// The kernel removed it, as when the card goes away.
+    Lost,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,8 +112,18 @@ pub struct Programs {
     /// When the totals were read, in milliseconds on the same monotonic clock.
     pub read: u64,
     pub flows: Vec<Flow>,
+    /// Path of the file each process runs, when it is known.
+    pub paths: Vec<ProgramPath>,
     /// False if some traffic is missing.
     pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramPath {
+    pub pid: u32,
+    /// As in `Flow`.
+    pub name: String,
+    pub path: String,
 }
 
 /// What one process exchanged with one address. Loopback is left out.
@@ -128,12 +157,18 @@ pub enum Protocol {
 pub enum Refusal {
     NotAllowed,
     BadRequest,
-    BadAddress,
     UnknownCard,
+    /// Not an Ethernet or Wi-Fi card.
+    UnsupportedCard,
     /// Another program already uses XDP on this card.
     CardInUse,
-    FilterAlreadyOn,
+    TooManyFilters,
+    /// The same rule is already in the list.
+    AlreadyListed,
+    UnknownFilter,
     NothingToConfirm,
+    /// This kernel does not let eBPF decide for programs.
+    NoProgramControl,
     /// Details are in the journal of the service.
     Internal,
 }
@@ -144,18 +179,21 @@ mod tests {
 
     #[test]
     fn only_exact_requests_are_understood() {
-        let good = r#"{"request":"block","address":"10.0.0.2","card":"eno1"}"#;
+        let good = r#"{"request":"add","rule":{"traffic":{"direction":"in","card":"eno1",
+            "network":"10.0.0.0/8","protocol":"tcp","port":22}}}"#;
         assert!(serde_json::from_str::<Request>(good).is_ok());
         for bad in [
-            r#"{"request":"block","address":"10.0.0.2/8","card":"eno1"}"#,
-            r#"{"request":"block","address":"10.0.0.2"}"#,
-            r#"{"request":"block","address":"10.0.0.2","card":"eno1","force":true}"#,
-            r#"{"request":"status","more":1}"#,
-            r#"{"request":"run"}"#,
-            r#"{"request":"status"} {"request":"status"}"#,
-            "",
+            good.replace("10.0.0.0/8", "10.0.0.0/33"),
+            good.replace("10.0.0.0/8", "example.org"),
+            good.replace("\"tcp\"", "\"sctp\""),
+            good.replace("22", "65536"),
+            good.replace("\"port\"", "\"force\""),
+            r#"{"request":"status","more":1}"#.into(),
+            r#"{"request":"run"}"#.into(),
+            r#"{"request":"status"} {"request":"status"}"#.into(),
+            String::new(),
         ] {
-            assert!(serde_json::from_str::<Request>(bad).is_err(), "{bad}");
+            assert!(serde_json::from_str::<Request>(&bad).is_err(), "{bad}");
         }
     }
 }

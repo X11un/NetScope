@@ -1,6 +1,6 @@
 //! Page "Programmes": who uses the network, and with which addresses.
 
-use netscope_proto::{Programs, Protocol};
+use netscope_proto::{Programs, Protocol, Request, Rule};
 use ratatui::Frame;
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
@@ -10,7 +10,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use super::theme::{DIM, FRAME_WIDTH, STRONG, WARNING, amount, frame, window};
 use crate::programs::{Activity, Exchange, Identity, Owner, Program, Volume};
 use crate::service::Failure;
-use crate::text::{Unit, shorten};
+use crate::text::{Unit, escape, shorten};
 
 /// Under this height only the programs are shown, without their addresses.
 const BOTH_FRAMES: u16 = 10;
@@ -54,6 +54,12 @@ impl View {
         }
     }
 
+    /// Asks to block the selected program. None if its file is not known.
+    pub fn block(&self) -> Option<Request> {
+        let path = self.activity.programs.get(self.position())?.path.clone()?;
+        Some(Request::Add { rule: Rule::Program { path } })
+    }
+
     pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit) {
         let area =
             Rect { x: area.x + 1, width: area.width.saturating_sub(2).min(FRAME_WIDTH), ..area }
@@ -90,7 +96,7 @@ impl View {
             let left = area.height - height;
             let bottom = Rect {
                 y: area.y + height,
-                height: left.min(lines(program.peers.len()) + 2),
+                height: left.min(lines(program.peers.len()) + 3),
                 ..area
             };
             draw_peers(target, bottom, program, unit);
@@ -160,8 +166,15 @@ fn program_line(program: &Program, selected: bool, width: usize, unit: Unit) -> 
 fn draw_peers(target: &mut Frame, area: Rect, program: &Program, unit: Unit) {
     let inside = area.inner(Margin::new(2, 1));
     let width = usize::from(inside.width);
-    let (shown, hidden) = window(program.peers.len(), 0, usize::from(inside.height));
-    let mut lines: Vec<Line> = shown.map(|i| peer_line(&program.peers[i], width, unit)).collect();
+    let (shown, hidden) =
+        window(program.peers.len(), 0, usize::from(inside.height).saturating_sub(1));
+    // What the key b would block: a script shows its interpreter here.
+    let file = match &program.path {
+        Some(path) => format!("  fichier {}", escape(path.as_bytes())),
+        None => "  fichier inconnu : ne peut pas être bloqué".into(),
+    };
+    let mut lines = vec![Line::styled(shorten(&file, width), DIM)];
+    lines.extend(shown.map(|i| peer_line(&program.peers[i], width, unit)));
     lines.extend(others(hidden, "adresse"));
     let count = program.processes.len();
     let processes = if count == 1 {

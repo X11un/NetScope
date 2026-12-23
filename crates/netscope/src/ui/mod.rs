@@ -1,6 +1,7 @@
 //! The interactive screen.
 
 mod filters;
+mod form;
 mod programs;
 mod rates;
 mod theme;
@@ -113,12 +114,19 @@ impl App {
         }
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
-            KeyCode::Char('q') => return false,
-            KeyCode::Enter if PAGES[self.page].0 == Page::Filters => {
-                self.request = self.filters.confirm();
+            _ if PAGES[self.page].0 == Page::Filters && self.filters.takes(key.code) => {
+                let cards = self.traffic.cards().iter().filter(|card| !card.link.loopback);
+                let names: Vec<String> = cards.map(|card| card.link.name.clone()).collect();
+                let shown = self.position().map(|i| self.traffic.cards()[i].link.name.as_str());
+                self.request = self.filters.handle(key, &names, shown);
             }
-            KeyCode::Char(' ') if PAGES[self.page].0 == Page::Filters => {
-                self.request = self.filters.toggle();
+            KeyCode::Char('q') => return false,
+            KeyCode::Char('b') if PAGES[self.page].0 == Page::Programs => {
+                self.request = self.programs.block();
+                if self.request.is_some() {
+                    // Where the trial is shown, to keep it or not.
+                    self.page = PAGES.iter().position(|page| page.0 == Page::Filters).unwrap_or(0);
+                }
             }
             KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
@@ -219,7 +227,13 @@ impl App {
             };
             keys.splice(0..0, [("↑↓", what), ("u", other)]);
         }
+        if PAGES[self.page].0 == Page::Programs {
+            keys.insert(0, ("b", "bloquer"));
+        }
         if PAGES[self.page].0 == Page::Filters {
+            if self.filters.is_editing() {
+                keys.clear();
+            }
             keys.splice(0..0, self.filters.keys());
         }
         Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
@@ -350,11 +364,15 @@ mod tests {
                         app.page = page;
                         app.filters = match cards {
                             0 => Filters::default(),
-                            1 => filters::tests::with(State::Trial { milliseconds_left: 7_000 }),
-                            _ => filters::tests::with(State::Confirmed),
+                            1 => filters::tests::with(3, State::Trial { milliseconds_left: 7_000 }),
+                            _ => filters::tests::with(32, State::Confirmed),
                         };
                         app.programs = programs::tests::with(cards);
                         app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
+                        if cards == 0 && page == 2 {
+                            app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+                            assert!(app.filters.is_editing());
+                        }
                         for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
                             screen(&app, width, height);
                         }
@@ -379,9 +397,10 @@ mod tests {
     fn a_trial_and_its_keys_are_shown() {
         let mut app = app(1);
         app.page = 2;
-        app.filters = filters::tests::with(State::Trial { milliseconds_left: 6_001 });
+        app.filters = filters::tests::with(3, State::Trial { milliseconds_left: 6_001 });
         let text = screen(&app, 80, 24);
-        for expected in ["10.0.0.2 sur veth\\x1b0", "annulé dans 7 s", "Entrée confirmer"] {
+        for expected in ["de /usr/bin/prog\\x1b3", "annulé dans 7 s", "Entrée garder", "n nouveau"]
+        {
             assert!(text.contains(expected), "{expected}\n{text}");
         }
     }

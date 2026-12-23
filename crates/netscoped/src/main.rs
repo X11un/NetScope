@@ -1,11 +1,14 @@
 //! The privileged part of NetScope: loads the eBPF program and applies the
 //! filters asked by the interface through a local socket.
 
+mod deny;
 mod engine;
 mod kernel;
 mod observer;
 mod privileges;
 mod server;
+mod tables;
+mod traffic;
 
 use std::error::Error;
 use std::fs::{self, DirBuilder, Permissions};
@@ -104,8 +107,10 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         format!("droits CAP_BPF, CAP_NET_ADMIN et CAP_PERFMON nécessaires : {error}")
     })?;
     println!("netscoped : prêt, aucun filtre actif");
-    let mut service =
-        Service { engine: engine::Engine::new(kernel::Bpf), observer: Observer::default() };
+    let mut service = Service {
+        engine: engine::Engine::new(kernel::Bpf::default()),
+        observer: Observer::default(),
+    };
     let result = server::serve(&listener, &stop, options.user, &mut service);
     _ = fs::remove_file(&options.socket);
     Ok(result?)

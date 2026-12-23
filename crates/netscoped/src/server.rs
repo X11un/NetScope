@@ -175,7 +175,9 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use netscope_proto::{Flow, MAX_ANSWER, MAX_FLOWS, Programs, Protocol, Status};
+    use netscope_proto::{
+        Flow, MAX_ANSWER, MAX_FLOWS, MAX_PATH, ProgramPath, Programs, Protocol, Status,
+    };
     use std::io::BufRead;
 
     /// Its list of programs is larger than the buffer of a socket.
@@ -189,18 +191,19 @@ mod tests {
         fn answer(&mut self, request: Request, _: Duration) -> Response {
             match request {
                 Request::Programs {} => Response::Programs(large()),
-                Request::Status {} => Response::Status(Status { filter: None }),
-                _ => Response::Refused(Refusal::UnknownCard),
+                Request::Status {} => Response::Status(Status::default()),
+                _ => Response::Refused(Refusal::UnknownFilter),
             }
         }
     }
 
     /// The largest answer: long names, all escaped by JSON.
     fn large() -> Programs {
+        let name = "\u{1}".repeat(16);
         let flow = Flow {
             pid: u32::MAX,
             user: u32::MAX,
-            name: "\u{1}".repeat(16),
+            name: name.clone(),
             executable: Some("\u{1}".repeat(36)),
             address: "1111:2222:3333:4444:5555:6666:7777:8888".parse().unwrap(),
             port: u16::MAX,
@@ -209,7 +212,14 @@ mod tests {
             received: u64::MAX,
             sent: u64::MAX,
         };
-        Programs { started: 0, read: 1, flows: vec![flow; MAX_FLOWS], complete: false }
+        let path = ProgramPath { pid: u32::MAX, name, path: "\u{1}".repeat(MAX_PATH) };
+        Programs {
+            started: 0,
+            read: 1,
+            flows: vec![flow; MAX_FLOWS],
+            paths: vec![path; MAX_FLOWS],
+            complete: false,
+        }
     }
 
     #[test]
@@ -253,7 +263,7 @@ mod tests {
             Some(me),
             &[
                 b"{\"request\":\"status\"}\n",
-                b"{\"request\":\"block\",\"address\":\"10.0.0.2\",\"card\":\"x\"}\n",
+                b"{\"request\":\"enable\",\"id\":1}\n",
                 b"\xff\n",
                 &[b' '; MAX_LINE],
             ],
@@ -261,8 +271,8 @@ mod tests {
         assert_eq!(
             answers,
             [
-                Response::Status(Status { filter: None }),
-                Response::Refused(Refusal::UnknownCard),
+                Response::Status(Status::default()),
+                Response::Refused(Refusal::UnknownFilter),
                 Response::Refused(Refusal::BadRequest),
                 Response::Refused(Refusal::BadRequest),
             ]
@@ -274,7 +284,7 @@ mod tests {
         if rustix::process::getuid().is_root() {
             return; // root is always allowed
         }
-        let answers = exchange("stranger", None, &[b"{\"request\":\"disable\"}\n"]);
+        let answers = exchange("stranger", None, &[b"{\"request\":\"disable_all\"}\n"]);
         assert_eq!(answers, [Response::Refused(Refusal::NotAllowed)]);
     }
 }

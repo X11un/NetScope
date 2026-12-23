@@ -4,52 +4,13 @@
  *
  * It runs when a program calls the network functions of the kernel, so that
  * the current process is the one that communicates. Packets would not tell. */
-#include <stdbool.h>
+#include "process.bpf.h"
 
-#include <linux/bpf.h>
 #include <linux/if_ether.h>
 
-#include <bpf/bpf_core_read.h>
-#include <bpf/bpf_endian.h>
-#include <bpf/bpf_helpers.h>
-#include <bpf/bpf_tracing.h>
-
-#define AF_INET 2
-#define AF_INET6 10
 #define MSG_PEEK 0x2
 #define MSG_ERRQUEUE 0x2000
 #define MAX_FLOWS 8192
-
-/* Only the fields used here: CO-RE finds their place in the running kernel. */
-#pragma clang attribute push(__attribute__((preserve_access_index)), apply_to = record)
-struct in6_bytes { __u8 bytes[16]; };
-struct sock_common {
-	__be32 skc_daddr;
-	__be16 skc_dport;
-	__u16 skc_num;
-	unsigned short skc_family;
-	struct in6_bytes skc_v6_daddr;
-};
-struct sock { struct sock_common __sk_common; };
-struct socket { struct sock *sk; };
-struct msghdr { void *msg_name; int msg_namelen; };
-struct sk_buff {
-	unsigned char *head;
-	__be16 protocol;
-	__u16 network_header;
-	__u16 transport_header;
-};
-struct qstr { const unsigned char *name; };
-struct dentry { struct qstr d_name; };
-struct path { struct dentry *dentry; };
-struct file { struct path f_path; };
-struct mm_struct { struct file *exe_file; };
-struct task_struct {
-	struct task_struct *group_leader;
-	struct mm_struct *mm;
-	char comm[16];
-};
-#pragma clang attribute pop
 
 enum { TCP = 6, UDP = 17 };
 
@@ -85,69 +46,6 @@ struct {
 	__type(key, __u32);
 	__type(value, __u64);
 } missed SEC(".maps");
-
-struct peer {
-	__u8 address[16] __attribute__((aligned(4)));  /* also read as words */
-	__u16 port;
-};
-
-static __always_inline void set_v4(struct peer *peer, __be32 address)
-{
-	__builtin_memset(peer->address, 0, 10);
-	peer->address[10] = peer->address[11] = 0xff;
-	__builtin_memcpy(&peer->address[12], &address, 4);
-}
-
-static __always_inline bool is_v4(const struct peer *peer)
-{
-	const __u32 *words = (const void *)peer->address;
-
-	return words[0] == 0 && words[1] == 0 && words[2] == bpf_htonl(0xffff);
-}
-
-static __always_inline bool is_loopback(const struct peer *peer)
-{
-	const __u32 *words = (const void *)peer->address;
-
-	if (is_v4(peer))
-		return peer->address[12] == 127;
-	return !words[0] && !words[1] && !words[2] && words[3] == bpf_htonl(1);
-}
-
-static __always_inline void peer_of_socket(struct sock *sk, struct peer *peer)
-{
-	if (BPF_CORE_READ(sk, __sk_common.skc_family) == AF_INET)
-		set_v4(peer, BPF_CORE_READ(sk, __sk_common.skc_daddr));
-	else
-		BPF_CORE_READ_INTO(&peer->address, sk, __sk_common.skc_v6_daddr);
-	peer->port = bpf_ntohs(BPF_CORE_READ(sk, __sk_common.skc_dport));
-}
-
-/* The address given to sendto(), if any, else the one of the socket. */
-static __always_inline void peer_of_message(struct sock *sk, struct msghdr *msg, struct peer *peer)
-{
-	struct {
-		__u16 family;
-		__be16 port;
-		__be32 v4;         /* flow label in IPv6 */
-		__u8 v6[16];
-	} name = {};
-	void *from = BPF_CORE_READ(msg, msg_name);
-	int length = BPF_CORE_READ(msg, msg_namelen);
-
-	if (from && length >= 8)
-		bpf_probe_read_kernel(&name, 8, from);
-	if (name.family == AF_INET) {
-		set_v4(peer, name.v4);
-	} else if (name.family == AF_INET6 && length >= 24) {
-		bpf_probe_read_kernel(&name, sizeof(name), from);
-		__builtin_memcpy(peer->address, name.v6, 16);
-	} else {
-		peer_of_socket(sk, peer);
-		return;
-	}
-	peer->port = bpf_ntohs(name.port);
-}
 
 static __always_inline void count(struct sock *sk, const struct peer *peer, __u8 protocol,
 				  __u64 received, __u64 sent)
@@ -190,6 +88,50 @@ static __always_inline void count(struct sock *sk, const struct peer *peer, __u8
 	__sync_fetch_and_add(&usage->received, received);
 	__sync_fetch_and_add(&usage->sent, sent);
 	usage->last = bpf_ktime_get_ns();
+}
+
+/* ---- Path of each program, to be able to block it ---------------------- */
+
+struct process {
+	__u32 pid;
+	char name[16];     /* as in struct flow */
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 1024);
+	__type(key, struct process);
+	__type(value, struct program_path);
+} paths SEC(".maps");
+
+static __always_inline void remember_path(struct socket *sock)
+{
+	struct task_struct *task = (void *)bpf_get_current_task();
+	struct process process = {};
+	struct program_path path = {};
+
+	if (!is_internet(BPF_CORE_READ(sock, sk)))
+		return;
+	process.pid = bpf_get_current_pid_tgid() >> 32;
+	BPF_CORE_READ_INTO(&process.name, task, group_leader, comm);
+	if (!bpf_map_lookup_elem(&paths, &process) && read_path(&path))
+		bpf_map_update_elem(&paths, &process, &path, BPF_ANY);
+}
+
+/* The kernel gives a path only to the programs of its security hooks. These
+ * always allow, and keep the refusal of another one. */
+SEC("lsm/socket_sendmsg")
+int BPF_PROG(path_of_sender, struct socket *sock, struct msghdr *msg, int size, int ret)
+{
+	remember_path(sock);
+	return ret;
+}
+
+SEC("lsm/socket_recvmsg")
+int BPF_PROG(path_of_receiver, struct socket *sock, struct msghdr *msg, int size, int flags, int ret)
+{
+	remember_path(sock);
+	return ret;
 }
 
 /* What the traced function returned: bytes, or a negative error. */

@@ -3,10 +3,10 @@
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use libbpf_rs::{Link, MapCore, MapFlags, Object, ObjectBuilder};
-use netscope_proto::{Flow, MAX_FLOWS, Programs, Protocol, Refusal};
+use libbpf_rs::{Link, MapCore, MapFlags, Object};
+use netscope_proto::{Flow, MAX_FLOWS, ProgramPath, Programs, Protocol, Refusal};
 
-use crate::kernel::{Aligned, internal};
+use crate::kernel::{Aligned, internal, open, read_u64, table};
 
 static OBJECT: &Aligned<[u8]> =
     &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/programs.bpf.o")));
@@ -61,10 +61,8 @@ impl Observer {
 }
 
 fn start(now: Duration) -> Result<Running, Refusal> {
-    let object = ObjectBuilder::default()
-        .open_memory(&OBJECT.0)
-        .and_then(libbpf_rs::OpenObject::load)
-        .map_err(|error| internal("chargement de l'observation", error))?;
+    let object =
+        open(OBJECT)?.load().map_err(|error| internal("chargement de l'observation", error))?;
     let links = object
         .progs_mut()
         .map(|program| program.attach())
@@ -76,13 +74,7 @@ fn start(now: Duration) -> Result<Running, Refusal> {
 impl Running {
     fn read(&self, now: Duration) -> Result<Programs, Refusal> {
         debug_assert!(!self.links.is_empty());
-        let table = |name: &str| {
-            self.object
-                .maps()
-                .find(|map| map.name() == name)
-                .ok_or_else(|| internal("table eBPF", "absente"))
-        };
-        let table_of_flows = table("flows")?;
+        let table_of_flows = table(&self.object, "flows")?;
         // Bounded even if programs add flows faster than they are read.
         let keys: Vec<Vec<u8>> = table_of_flows.keys().take(2 * TABLE_SIZE).collect();
         let mut flows = Vec::with_capacity(keys.len());
@@ -102,14 +94,38 @@ impl Running {
         flows.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
         flows.truncate(MAX_FLOWS);
 
-        let missed = table("missed")?.lookup(&[0; 4], MapFlags::ANY).ok().flatten();
-        let missed = missed.and_then(|value| u64_at(&value, 0));
+        let flows: Vec<Flow> = flows.into_iter().map(|(_, flow)| flow).collect();
+        let missed = read_u64(&self.object, "missed", &[0; 4]);
         Ok(Programs {
             started: millis(self.started),
             read: millis(now),
-            flows: flows.into_iter().map(|(_, flow)| flow).collect(),
+            paths: self.paths(&flows)?,
+            flows,
             complete: omitted == 0 && missed == Some(0),
         })
+    }
+}
+
+impl Running {
+    /// The paths of the processes in `flows`.
+    fn paths(&self, flows: &[Flow]) -> Result<Vec<ProgramPath>, Refusal> {
+        let table = table(&self.object, "paths")?;
+        let mut wanted: Vec<(u32, &str)> =
+            flows.iter().map(|flow| (flow.pid, flow.name.as_str())).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let paths = wanted.into_iter().filter_map(|(pid, name)| {
+            // `struct process`. A name that is not text has no path here.
+            let mut key = [0; 20];
+            key[..4].copy_from_slice(&pid.to_ne_bytes());
+            key[4..].get_mut(..name.len())?.copy_from_slice(name.as_bytes());
+            let path = table.lookup(&key, MapFlags::ANY).ok()??;
+            let end = path.iter().position(|&byte| byte == 0)?;
+            // A path altered to become text would not match when blocking.
+            let path = std::str::from_utf8(&path[..end]).ok()?.to_owned();
+            Some(ProgramPath { pid, name: name.to_owned(), path })
+        });
+        Ok(paths.collect())
     }
 }
 

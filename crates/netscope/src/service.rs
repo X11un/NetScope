@@ -9,8 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use netscope_proto::{
-    Cause, MAX_ANSWER, Mode, Programs, Refusal, Request, Response, SOCKET, State, Status,
+    Cause, Direction, Filter, Kind, MAX_ANSWER, Mode, Programs, Refusal, Request, Response, Rule,
+    SOCKET, State, Status,
 };
+
+use crate::text::escape;
 
 const PATIENCE: Duration = Duration::from_secs(1);
 const PERIOD: Duration = Duration::from_millis(500);
@@ -38,13 +41,18 @@ impl fmt::Display for Failure {
                 Refusal::BadRequest => {
                     "le service n'a pas compris : c'est peut-être une ancienne version, à relancer"
                 }
-                Refusal::BadAddress => "cette adresse ne peut pas être bloquée",
                 Refusal::UnknownCard => "carte réseau inconnue",
+                Refusal::UnsupportedCard => "cette carte n'est ni Ethernet ni Wi-Fi",
                 Refusal::CardInUse => {
                     "un autre programme XDP utilise déjà cette carte : il n'est pas remplacé"
                 }
-                Refusal::FilterAlreadyOn => "un filtre est déjà actif : désactivez-le d'abord",
-                Refusal::NothingToConfirm => "aucun filtre à confirmer : le délai est passé",
+                Refusal::TooManyFilters => "la liste est pleine : supprimez un filtre",
+                Refusal::AlreadyListed => "ce filtre est déjà dans la liste",
+                Refusal::UnknownFilter => "ce filtre n'existe plus",
+                Refusal::NothingToConfirm => "ce filtre n'est plus à l'essai : le délai est passé",
+                Refusal::NoProgramControl => {
+                    "ce noyau ne permet pas de bloquer un programme (BPF LSM absent)"
+                }
                 Refusal::Internal => "le service a échoué ; son journal dit pourquoi",
             },
         })
@@ -139,7 +147,7 @@ pub fn describe(state: State) -> String {
         State::Confirmed => "actif".into(),
         State::Off(Cause::Requested) => "désactivé".into(),
         State::Off(Cause::NotConfirmed) => "annulé : pas confirmé à temps".into(),
-        State::Off(Cause::CardRemoved) => "retiré : la carte a disparu".into(),
+        State::Off(Cause::Lost) => "retiré par le noyau : la carte a-t-elle disparu ?".into(),
     }
 }
 
@@ -150,11 +158,91 @@ pub fn describe_mode(mode: Mode) -> &'static str {
     }
 }
 
-pub fn describe_count(blocked: Option<u64>) -> String {
-    match blocked {
-        None => "nombre de paquets bloqués inconnu".into(),
-        Some(0) => "aucun paquet bloqué".into(),
-        Some(1) => "1 paquet bloqué".into(),
-        Some(count) => format!("{count} paquets bloqués"),
+pub fn describe_count(filter: &Filter) -> String {
+    let what = match (&filter.rule, filter.blocked) {
+        (_, None) => return "nombre de blocages inconnu".into(),
+        (_, Some(0)) => return "rien de bloqué".into(),
+        (Rule::Program { .. }, Some(1)) => "tentative bloquée",
+        (Rule::Program { .. }, _) => "tentatives bloquées",
+        (Rule::Traffic { .. }, Some(1)) => "paquet bloqué",
+        (Rule::Traffic { .. }, _) => "paquets bloqués",
+    };
+    format!("{} {what}", filter.blocked.unwrap_or(0))
+}
+
+fn describe_protocol(protocol: Kind) -> &'static str {
+    match protocol {
+        Kind::Tcp => "tcp",
+        Kind::Udp => "udp",
+        Kind::Ping => "ping",
+    }
+}
+
+/// For a list: "10.0.0.0/8 tcp 22 · eno1".
+pub fn label(rule: &Rule) -> String {
+    match rule {
+        Rule::Program { path } => escape(path.as_bytes()),
+        Rule::Traffic { card, network, protocol, port, .. } => {
+            let mut text = network.map_or_else(|| "toutes adresses".into(), |n| n.to_string());
+            if let Some(protocol) = protocol {
+                text = format!("{text} {}", describe_protocol(*protocol));
+            }
+            if let Some(port) = port {
+                text = format!("{text} port {port}");
+            }
+            format!("{text} · {}", escape(card.as_bytes()))
+        }
+    }
+}
+
+/// What the rule blocks, as the end of a sentence.
+pub fn describe_rule(rule: &Rule) -> String {
+    let Rule::Traffic { direction, card, network, protocol, port } = rule else {
+        return format!("tout le réseau de {}", label(rule));
+    };
+    let mut text = match (direction, network) {
+        (Direction::In, None) => "ce qui arrive".into(),
+        (Direction::In, Some(network)) => format!("ce qui arrive de {network}"),
+        (Direction::Out, None) => "ce qui part".into(),
+        (Direction::Out, Some(network)) => format!("ce qui part vers {network}"),
+    };
+    if let Some(protocol) = protocol {
+        text = format!("{text}, en {}", describe_protocol(*protocol));
+    }
+    if let Some(port) = port {
+        // Always the port of destination.
+        text = match direction {
+            Direction::In => format!("{text}, sur le port {port} de cette machine"),
+            Direction::Out => format!("{text}, vers le port {port}"),
+        };
+    }
+    format!("{text} ({})", escape(card.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_told_in_plain_words() {
+        let rule = |direction, network: Option<&str>, protocol, port| {
+            let network = network.map(|text| text.parse().unwrap());
+            describe_rule(&Rule::Traffic {
+                direction,
+                card: "a\x1b".into(),
+                network,
+                protocol,
+                port,
+            })
+        };
+        assert_eq!(rule(Direction::In, None, None, None), "ce qui arrive (a\\x1b)");
+        assert_eq!(
+            rule(Direction::Out, Some("10.0.0.0/8"), Some(Kind::Tcp), Some(25)),
+            "ce qui part vers 10.0.0.0/8, en tcp, vers le port 25 (a\\x1b)"
+        );
+        assert_eq!(
+            describe_rule(&Rule::Program { path: "/bin/x".into() }),
+            "tout le réseau de /bin/x"
+        );
     }
 }

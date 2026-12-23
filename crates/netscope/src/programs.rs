@@ -102,10 +102,19 @@ pub struct Exchange {
 pub struct Program {
     pub identity: Identity,
     pub processes: Vec<u32>,
+    /// The file it runs, as the kernel gave it: not escaped.
+    pub path: Option<String>,
     pub volume: Volume,
     pub peers: Vec<Exchange>,
     /// Recent rate, to sort without lines that jump at each second.
     score: f64,
+}
+
+#[derive(Default)]
+struct Group {
+    processes: Vec<u32>,
+    path: Option<String>,
+    peers: HashMap<Peer, Volume>,
 }
 
 type FlowKey = (u32, String, Peer);
@@ -132,8 +141,10 @@ impl Activity {
         let scores: HashMap<Identity, f64> =
             self.programs.drain(..).map(|program| (program.identity, program.score)).collect();
 
+        let paths: HashMap<(u32, String), String> =
+            report.paths.into_iter().map(|known| ((known.pid, known.name), known.path)).collect();
         let mut totals = HashMap::with_capacity(report.flows.len());
-        let mut groups: HashMap<Identity, (Vec<u32>, HashMap<Peer, Volume>)> = HashMap::new();
+        let mut groups: HashMap<Identity, Group> = HashMap::new();
         for flow in report.flows {
             let peer = Peer {
                 address: flow.address,
@@ -142,6 +153,7 @@ impl Activity {
                 served: flow.served,
             };
             let identity = Identity::of(&flow);
+            let path = paths.get(&(flow.pid, flow.name.clone()));
             let key = (flow.pid, flow.name, peer);
             let before = self.totals.get(&key).copied().or(new_from).filter(|_| comparable);
             // A total that went back is another flow: no rate this time.
@@ -157,14 +169,17 @@ impl Activity {
                 sent_bytes: flow.sent,
             };
             totals.insert(key, (flow.received, flow.sent));
-            let (processes, peers) = groups.entry(identity).or_default();
-            processes.push(flow.pid);
-            peers.entry(peer).or_default().add(&volume);
+            let group = groups.entry(identity).or_default();
+            group.processes.push(flow.pid);
+            group.peers.entry(peer).or_default().add(&volume);
+            if group.path.is_none() {
+                group.path = path.cloned();
+            }
         }
 
         self.programs = groups
             .into_iter()
-            .map(|(identity, (mut processes, peers))| {
+            .map(|(identity, Group { mut processes, path, peers })| {
                 processes.sort_unstable();
                 processes.dedup();
                 let mut peers: Vec<Exchange> =
@@ -177,7 +192,7 @@ impl Activity {
                 let mut volume = Volume::default();
                 peers.iter().for_each(|exchange| volume.add(&exchange.volume));
                 let score = scores.get(&identity).unwrap_or(&0.0) * 0.8 + volume.rate();
-                Program { identity, processes, volume, peers, score }
+                Program { identity, processes, path, volume, peers, score }
             })
             .collect();
         self.programs.sort_by(|a, b| {
@@ -194,6 +209,7 @@ impl Activity {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use netscope_proto::ProgramPath;
 
     pub fn flow(pid: u32, name: &str, address: &str, received: u64) -> Flow {
         Flow {
@@ -211,7 +227,12 @@ pub mod tests {
     }
 
     pub fn report(started: u64, read: u64, flows: Vec<Flow>) -> Programs {
-        Programs { started, read, flows, complete: true }
+        let paths = flows.iter().map(|flow| ProgramPath {
+            pid: flow.pid,
+            name: flow.name.clone(),
+            path: format!("/usr/bin/{}", flow.name),
+        });
+        Programs { started, read, paths: paths.collect(), flows, complete: true }
     }
 
     fn rate(activity: &Activity, program: usize) -> Option<f64> {
@@ -265,6 +286,7 @@ pub mod tests {
         assert_eq!((rate(&activity, 0), rate(&activity, 1)), (Some(70.0), Some(10.0)));
         assert_eq!(activity.programs[0].processes, [2, 3]);
         assert_eq!(activity.programs[0].peers.len(), 1);
+        assert_eq!(activity.programs[0].path.as_deref(), Some("/usr/bin/b"));
     }
 
     #[test]

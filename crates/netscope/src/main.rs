@@ -3,7 +3,7 @@
 mod link;
 mod netlink;
 mod programs;
-mod report;
+mod rescue;
 mod service;
 mod text;
 mod traffic;
@@ -18,8 +18,7 @@ NetScope : ce que fait le réseau de cette machine.
 Utilisation : netscope [COMMANDE]
 
   (rien)                     écran interactif
-  bloquer ADRESSE CARTE      ne plus recevoir de cette adresse, à l'essai 15 s
-  secours                    retirer tous les filtres
+  secours                    désactiver tous les filtres
 
   --help            cette aide
   --version         version
@@ -32,11 +31,7 @@ fn main() -> ExitCode {
     let words: Option<Vec<&str>> = arguments.iter().map(|word| word.to_str()).collect();
     let result = match words.as_deref() {
         Some([]) => ui::run(),
-        Some(["bloquer", address, card]) => match address.parse() {
-            Ok(address) => report::block(address, card),
-            Err(_) => Err(io::Error::other("adresse IP incorrecte")),
-        },
-        Some(["secours"]) => report::rescue(),
+        Some(["secours"]) => rescue::run(),
         Some(["--help" | "-h"]) => io::stdout().write_all(HELP.as_bytes()),
         Some(["--version"]) => {
             writeln!(io::stdout(), "netscope {}", env!("CARGO_PKG_VERSION"))
