@@ -47,6 +47,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Requête des liens : toujours avec `IFLA_EXT_MASK`.
 - Un résultat partiel ou périmé doit se voir.
 - Toute liste et toute table eBPF a une taille maximale ; pas de recherche linéaire répétée.
+- Un programme peut se cacher hors de TCP et UDP : toute nouvelle façon d'envoyer va dans
+  `scripts/hidden.c`. Comparer aux cartes : des octets lus au même instant, jamais des débits.
 - Une passerelle qui ignore les pings n'est pas une panne si Internet répond.
 
 ## Vérifier

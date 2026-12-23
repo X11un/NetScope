@@ -63,17 +63,35 @@ aussi les connexions déjà ouvertes. Ce n'est pas une prison :
 
 ## Qui utilise le réseau
 
-Des programmes eBPF se placent à la sortie des fonctions TCP et UDP du noyau, appelées par le
+Des programmes eBPF se placent à la sortie des fonctions réseau du noyau, appelées par le
 programme qui communique : c'est ce qui l'identifie, même si la connexion est plus ancienne que
 NetScope. Ils comptent des octets et ne lisent aucun contenu. Ils sont chargés à la première
 demande, et retirés après 10 s sans demande.
 
 - Le total est inférieur à celui de la carte : sans les en-têtes ni les renvois.
-- Non comptés : le ping, les autres protocoles que TCP et UDP, la boucle locale, et ce que le
-  noyau transmet lui-même (routage, conteneurs vus de l'extérieur, WireGuard, kTLS).
+- Non comptés : la boucle locale, et ce que le noyau transmet lui-même (routage, machines
+  virtuelles, WireGuard).
 - Un programme choisit son nom ; le fichier exécuté est affiché s'il est différent.
 - Le port affiché est le plus petit des deux, presque toujours celui du service.
 - 8192 échanges suivis et 1024 envoyés au plus. Au-delà, la liste est dite incomplète.
+
+### Un programme qui se cache
+
+`scripts/hidden.c` envoie des données de dix façons discrètes ; les essais vérifient que
+chacune est vue, à l'octet près, et bloquée : faux nom, fichier effacé, `io_uring`, `sendfile`,
+processus éclair, MPTCP, kTLS, données dans des pings, protocole inconnu, trames directes.
+
+Pour le reste, la page compare les octets des cartes à ceux des programmes. « Sans programme
+connu » signale un écart qui dure : machine virtuelle, partage de connexion, noyau, ou
+programme caché. Un écart de moins de 80 ko/s environ n'est pas signalé.
+
+Restent invisibles, ou attribués à un autre :
+
+- un programme qui passe par un autre : le DNS par `systemd-resolved`, un navigateur piloté, un
+  serveur mandataire local. C'est l'autre qui apparaît ;
+- du code injecté dans un programme légitime : il porte son nom et son fichier ;
+- un module noyau malveillant ou root, qui peut tromper tout outil de la machine. Seule une
+  mesure faite ailleurs, sur la box par exemple, le montrerait.
 
 ## Diagnostic
 

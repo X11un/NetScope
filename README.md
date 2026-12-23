@@ -22,8 +22,9 @@ y compris la liste des filtres.
 Touches : `↑↓` choisir, `u` octets ou bits, `←→` ou `1` à `5` page, `q` quitter.
 
 - Page Réseau : `↑↓` défiler. Page Diagnostic : `r` refaire l'essai.
-- Page Programmes : `b` bloque le programme choisi.
-- Page Filtres : `n` nouveau, `Entrée` garder, `espace` activer ou désactiver, `Suppr`
+- Page Programmes : `b` bloque le programme choisi. « Sans programme connu » : du trafic
+  passe par la carte sans qu'aucun programme ne l'explique.
+- Page Filtres : `n` nouveau, `b` choisir un programme, `Entrée` garder, `espace` activer ou désactiver, `Suppr`
   supprimer, `x` tout désactiver.
 
 Un filtre bloque une adresse, un réseau, un port ou un protocole, en entrée ou en sortie, ou
