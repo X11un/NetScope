@@ -13,6 +13,7 @@ libbpf-rs = "0.28.0"
 libbpf-sys = "2.0.0"
 netscope-proto = { path = "../netscope-proto" }
 rustix = { version = "1.1.7", features = ["event", "net", "process", "thread", "time"] }
+serde = "1.0.230"
 serde_json = "1.0.157"
 signal-hook = { version = "0.3", default-features = false }
 

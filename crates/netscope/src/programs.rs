@@ -3,12 +3,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 
-use netscope_proto::{Flow, Programs, Protocol};
+use netscope_proto::{FIRST_HUMAN, Flow, Past, Programs, Protocol};
 
 use crate::text::escape;
 
-/// Users under this number belong to the system on Fedora.
-const FIRST_HUMAN: u32 = 1000;
 /// Readings kept to draw the activity of a program.
 const RECENT: usize = 20;
 
@@ -39,6 +37,28 @@ impl Identity {
                 (Some(_), user) if user < FIRST_HUMAN => Owner::System,
                 _ => Owner::User,
             },
+        }
+    }
+
+    /// The file of the past is a path: its last part is what a flow has.
+    pub fn of_past(past: &Past) -> Self {
+        let file = past.file.as_ref().map(|file| file.rsplit('/').next().unwrap_or(file));
+        Self {
+            name: escape(past.name.as_bytes()),
+            executable: file.map(|file| escape(file.as_bytes())),
+            owner: match file {
+                None => Owner::Kernel,
+                Some(_) if past.system => Owner::System,
+                Some(_) => Owner::User,
+            },
+        }
+    }
+
+    pub fn owner_text(&self) -> &'static str {
+        match self.owner {
+            Owner::User => "",
+            Owner::System => "  système",
+            Owner::Kernel => "  noyau",
         }
     }
 

@@ -409,6 +409,7 @@ dependencies = [
  "libbpf-sys",
  "netscope-proto",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
 ]

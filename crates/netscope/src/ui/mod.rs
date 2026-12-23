@@ -4,6 +4,7 @@ mod diagnostic;
 mod filters;
 mod form;
 mod graph;
+mod history;
 mod home;
 mod network;
 mod programs;
@@ -72,6 +73,8 @@ struct App {
     request: Option<Request>,
     /// Why the last key did nothing.
     notice: Option<(Instant, &'static str)>,
+    /// The first press of the key that erases the history.
+    erasing: Option<Instant>,
     /// The list of keys is shown.
     help: bool,
     failure: Option<(Instant, String)>,
@@ -91,6 +94,7 @@ impl App {
             diagnostic: diagnostic::View::default(),
             request: None,
             notice: None,
+            erasing: None,
             help: false,
             failure: None,
             complete: true,
@@ -172,6 +176,22 @@ impl App {
                 self.show(Page::Programs);
                 self.notice = Some((Instant::now(), "choisissez un programme, puis b"));
             }
+            KeyCode::Char('p') if PAGES[self.page].0 == Page::Programs => {
+                self.programs.next_period();
+            }
+            KeyCode::Char('e')
+                if PAGES[self.page].0 == Page::Programs && self.programs.shows_history() =>
+            {
+                // Nothing brings it back: asked twice.
+                if self.erasing.take().is_some_and(|since| since.elapsed() < NOTICE_TIME) {
+                    self.request = Some(Request::ForgetHistory {});
+                    self.notice = Some((Instant::now(), "historique effacé"));
+                } else {
+                    self.erasing = Some(Instant::now());
+                    let text = "encore e pour effacer tout l'historique, pour toujours";
+                    self.notice = Some((Instant::now(), text));
+                }
+            }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
@@ -207,7 +227,9 @@ impl App {
                 let hit = clicks.iter().find(|(area, _)| area.contains(place));
                 match hit.map(|(_, target)| *target) {
                     Some(Target::Page(page)) => self.page = page,
+                    Some(Target::Period(period)) => self.programs.show_period(period),
                     Some(Target::Program(row)) => {
+                        self.programs.show_present();
                         self.programs.pick(row);
                         self.show(Page::Programs);
                     }
@@ -266,7 +288,14 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect, clicks: &mut Clicks) {
-        let full: usize = PAGES.iter().map(|(_, title, _)| title.chars().count() + 4).sum();
+        // A new program must be seen from every page.
+        let mark = |page: Page| {
+            if page == Page::Programs && self.programs.new_count() > 0 { "▲ " } else { "" }
+        };
+        let full: usize = PAGES
+            .iter()
+            .map(|(page, title, _)| title.chars().count() + 4 + mark(*page).chars().count())
+            .sum();
         let summary = self.filters.summary();
         let brand = " NetScope  ";
         let mut spans = Vec::new();
@@ -275,10 +304,11 @@ impl App {
             spans.push(Span::styled(brand, ACCENT));
         }
         let names = usize::from(area.width) >= full;
-        for (i, (_, title, _)) in PAGES.iter().enumerate() {
+        for (i, (page, title, _)) in PAGES.iter().enumerate() {
+            let mark = mark(*page);
             let number = i + 1;
             let text = if names || i == self.page {
-                format!(" {number} {title} ")
+                format!(" {number} {title} {mark}")
             } else {
                 format!(" {number} ")
             };
@@ -315,7 +345,13 @@ impl App {
         }
         let mut shown = match PAGES[self.page].0 {
             Page::Home => vec![("↑↓", "carte")],
-            Page::Programs => vec![("↑↓", "programme"), ("b", "bloquer")],
+            Page::Programs => {
+                let mut keys = vec![("↑↓", "programme"), ("p", "période"), ("b", "bloquer")];
+                if self.programs.shows_history() {
+                    keys.push(("e", "effacer"));
+                }
+                keys
+            }
             Page::Filters => self.filters.keys(),
             Page::Network => vec![("↑↓", "défiler")],
             Page::Diagnostic => vec![("r", "refaire l'essai")],
@@ -332,11 +368,13 @@ impl App {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    const HELP: [(&str, &str); 13] = [
+    const HELP: [(&str, &str); 15] = [
         ("1 à 5, ←→", "changer de page"),
         ("↑↓", "choisir une ligne, ou défiler"),
         ("u", "débits en octets ou en bits"),
         ("b", "bloquer un programme"),
+        ("p", "programmes : maintenant, 24 h, 7 ou 30 jours"),
+        ("e", "effacer l'historique des programmes"),
         ("n", "nouveau filtre sur une adresse, un port…"),
         ("Entrée", "garder un filtre à l'essai"),
         ("espace", "activer ou désactiver le filtre"),
@@ -433,6 +471,7 @@ pub fn run() -> io::Result<()> {
             match answer {
                 Answer::Filter { asked, result } => app.filters.receive(asked, result),
                 Answer::Programs(result, cards) => app.programs.receive(result, cards),
+                Answer::History(result) => app.programs.receive_history(result),
             }
             changed = true;
         }
@@ -579,5 +618,30 @@ mod tests {
         app.failure = Some((Instant::now(), "raison".into()));
         let text = screen(&app, 80, 24);
         assert!(text.contains("Données figées") && text.contains("Réception  —"), "{text}");
+    }
+
+    #[test]
+    fn the_history_is_shown_and_erased_only_when_asked_twice() {
+        let press = |app: &mut App, key| {
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        };
+        let mut app = app(1);
+        app.programs = programs::tests::with(3);
+        app.page = 1;
+        press(&mut app, 'e');
+        press(&mut app, 'e');
+        assert!(app.request.is_none());
+        for _ in 0..3 {
+            press(&mut app, 'p');
+            for (width, height) in (1..150).step_by(3).flat_map(|w| (1..45).map(move |h| (w, h))) {
+                screen(&app, width, height);
+            }
+        }
+        let text = screen(&app, 80, 24);
+        assert!(text.contains("(prog00)  nouveau") && text.contains("Enregistré"), "{text}");
+        press(&mut app, 'e');
+        assert!(app.request.is_none());
+        press(&mut app, 'e');
+        assert!(matches!(app.request, Some(Request::ForgetHistory {})));
     }
 }

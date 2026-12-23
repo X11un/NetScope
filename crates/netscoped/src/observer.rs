@@ -1,4 +1,5 @@
-//! Which program talks to which address. Runs only while somebody asks.
+//! Which program talks to which address. Without a history, runs only while
+//! somebody asks.
 
 use std::net::Ipv6Addr;
 use std::time::Duration;
@@ -31,9 +32,15 @@ struct Running {
 pub struct Observer {
     running: Option<Running>,
     retry: Option<Duration>,
+    /// Never stops by itself.
+    permanent: bool,
 }
 
 impl Observer {
+    pub fn new(permanent: bool) -> Self {
+        Self { permanent, ..Self::default() }
+    }
+
     pub fn refresh(&mut self, now: Duration) {
         if self.wake().is_some_and(|time| now >= time) {
             self.running = None;
@@ -41,10 +48,10 @@ impl Observer {
     }
 
     pub fn wake(&self) -> Option<Duration> {
-        self.running.as_ref().map(|running| running.asked + UNUSED)
+        self.running.as_ref().filter(|_| !self.permanent).map(|running| running.asked + UNUSED)
     }
 
-    pub fn report(&mut self, now: Duration) -> Result<Programs, Refusal> {
+    fn running(&mut self, now: Duration) -> Result<&Running, Refusal> {
         if self.running.is_none() {
             // Loading is costly: a failure is not repeated at each question.
             if self.retry.is_some_and(|time| now < time) {
@@ -56,7 +63,32 @@ impl Observer {
         }
         let running = self.running.as_mut().ok_or(Refusal::Internal)?;
         running.asked = now;
-        running.read(now)
+        Ok(running)
+    }
+
+    /// The most recent flows.
+    pub fn report(&mut self, now: Duration) -> Result<Programs, Refusal> {
+        let running = self.running(now)?;
+        let (mut flows, complete) = running.flows(now)?;
+        let omitted = flows.len().saturating_sub(MAX_FLOWS);
+        flows.truncate(MAX_FLOWS);
+        Ok(Programs {
+            started: millis(running.started),
+            read: millis(now),
+            paths: running.paths(&flows)?,
+            flows,
+            complete: omitted == 0 && complete,
+        })
+    }
+
+    /// All the flows, and whether none is missing.
+    pub fn flows(&mut self, now: Duration) -> Result<(Vec<Flow>, bool), Refusal> {
+        self.running(now)?.flows(now)
+    }
+
+    /// The paths of the processes in `flows`.
+    pub fn paths(&self, flows: &[Flow]) -> Result<Vec<ProgramPath>, Refusal> {
+        self.running.as_ref().ok_or(Refusal::Internal)?.paths(flows)
     }
 }
 
@@ -72,7 +104,8 @@ fn start(now: Duration) -> Result<Running, Refusal> {
 }
 
 impl Running {
-    fn read(&self, now: Duration) -> Result<Programs, Refusal> {
+    /// The most recent first.
+    fn flows(&self, now: Duration) -> Result<(Vec<Flow>, bool), Refusal> {
         let table_of_flows = table(&self.object, "flows")?;
         // Bounded even if programs add flows faster than they are read.
         let keys: Vec<Vec<u8>> = table_of_flows.keys().take(2 * TABLE_SIZE).collect();
@@ -89,24 +122,11 @@ impl Running {
                 flows.push((last, flow));
             }
         }
-        let omitted = flows.len().saturating_sub(MAX_FLOWS);
         flows.sort_unstable_by_key(|(last, _)| std::cmp::Reverse(*last));
-        flows.truncate(MAX_FLOWS);
-
-        let flows: Vec<Flow> = flows.into_iter().map(|(_, flow)| flow).collect();
-        let missed = read_u64(&self.object, "missed", &[0; 4]);
-        Ok(Programs {
-            started: millis(self.started),
-            read: millis(now),
-            paths: self.paths(&flows)?,
-            flows,
-            complete: omitted == 0 && missed == Some(0),
-        })
+        let complete = read_u64(&self.object, "missed", &[0; 4]) == Some(0);
+        Ok((flows.into_iter().map(|(_, flow)| flow).collect(), complete))
     }
-}
 
-impl Running {
-    /// The paths of the processes in `flows`.
     fn paths(&self, flows: &[Flow]) -> Result<Vec<ProgramPath>, Refusal> {
         let table = table(&self.object, "paths")?;
         let mut wanted: Vec<(u32, &str)> =

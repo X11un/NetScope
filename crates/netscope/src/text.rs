@@ -80,6 +80,16 @@ fn quantity(amount: f64, unit: &str) -> String {
     format!("{value:.decimals$} {}{unit}", PREFIXES[prefix]).replace('.', ",")
 }
 
+/// A length of time: "3 h".
+pub fn ago(seconds: u64) -> String {
+    match seconds {
+        0..60 => "moins d'une minute".into(),
+        60..3600 => format!("{} min", seconds / 60),
+        3600..172_800 => format!("{} h", seconds / 3600),
+        _ => format!("{} jours", seconds / 86_400),
+    }
+}
+
 /// A size, 7 columns at most: "88,3 ko".
 pub fn size(bytes: f64) -> String {
     quantity(bytes, "o")

@@ -1,23 +1,36 @@
-//! Page "Programmes": who uses the network, and with which addresses.
+//! Page "Programmes": who uses the network, now or in the last days, and with
+//! which addresses.
 
-use netscope_proto::{Programs, Protocol, Request, Rule};
+use netscope_proto::{History, Programs, Protocol, Request, Rule};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
+use super::history::{self, Period};
 use super::theme::{
-    ACCENT, Clicks, DIM, STRONG, Target, WARNING, amount, list, marker, panel, room, row,
+    ACCENT, ACTIVE, Clicks, DIM, STRONG, Target, WARNING, amount, list, marker, panel, room, row,
     sparkline, split, title,
 };
 use crate::gap::Gap;
-use crate::programs::{Activity, Exchange, Identity, Owner, Program};
+use crate::programs::{Activity, Exchange, Identity, Program};
 use crate::service::Failure;
 use crate::text::{Unit, escape, shorten, size};
 
+/// None is the present.
+const PERIODS: [(Option<Period>, &str); 4] = [
+    (None, "Maintenant"),
+    (Some(Period::Day), "24 heures"),
+    (Some(Period::Week), "7 jours"),
+    (Some(Period::Month), "30 jours"),
+];
+
 #[derive(Default)]
 pub struct View {
+    /// Position in `PERIODS`.
+    period: usize,
+    history: history::View,
     activity: Activity,
     /// None until the first answer.
     last: Option<Result<(), Failure>>,
@@ -46,6 +59,31 @@ impl View {
         });
     }
 
+    pub fn receive_history(&mut self, result: Result<History, Failure>) {
+        self.history.receive(result);
+    }
+
+    /// How many programs were first seen in the last 24 hours.
+    pub fn new_count(&self) -> usize {
+        self.history.new_programs().len()
+    }
+
+    pub fn next_period(&mut self) {
+        self.period = (self.period + 1) % PERIODS.len();
+    }
+
+    pub fn show_period(&mut self, wanted: usize) {
+        self.period = wanted.min(PERIODS.len() - 1);
+    }
+
+    pub fn show_present(&mut self) {
+        self.period = 0;
+    }
+
+    pub fn shows_history(&self) -> bool {
+        PERIODS[self.period].0.is_some()
+    }
+
     fn compare(&mut self, cards: Option<[u64; 2]>) {
         let Some((seconds, programs)) = self.activity.moved() else {
             // The first reading. A reading seen twice changes nothing.
@@ -71,11 +109,17 @@ impl View {
     }
 
     pub fn select(&mut self, down: bool) {
+        if let Some(period) = PERIODS[self.period].0 {
+            return self.history.select(period, down);
+        }
         let position = self.position();
         self.pick(if down { position + 1 } else { position.saturating_sub(1) });
     }
 
     pub fn pick(&mut self, wanted: usize) {
+        if let Some(period) = PERIODS[self.period].0 {
+            return self.history.pick(period, wanted);
+        }
         if let Some(program) = self.activity.programs.get(wanted) {
             self.selected = Some(program.identity.clone());
         }
@@ -83,6 +127,9 @@ impl View {
 
     /// Asks to block the selected program, or says why it cannot be.
     pub fn block(&self) -> Result<Request, &'static str> {
+        if let Some(period) = PERIODS[self.period].0 {
+            return self.history.block(period);
+        }
         let program = self.activity.programs.get(self.position());
         let program = program.ok_or("aucun programme à bloquer")?;
         let path = program.path.clone();
@@ -139,6 +186,11 @@ impl View {
         } else {
             Line::styled(format!("{} depuis une minute", programs.len()), DIM)
         };
+        let corner = match self.new_count() {
+            0 => corner,
+            1 => Line::styled("▲ 1 nouveau en 24 h", WARNING),
+            count => Line::styled(format!("▲ {count} nouveaux en 24 h"), WARNING),
+        };
         let inside = panel(target, area, title(name), corner);
         let width = usize::from(inside.width);
         let mut below = self.doubts(width, unit);
@@ -150,7 +202,10 @@ impl View {
         let [rows, notes] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(count_lines(below.len()))])
                 .areas(inside);
-        let line = |i: usize| program_line(&programs[i], Some(i) == selected, width, unit);
+        let line = |i: usize| {
+            let new = self.history.new_programs().contains(&programs[i].identity);
+            program_line(&programs[i], new, Some(i) == selected, width, unit)
+        };
         let what = (programs.len(), selected.unwrap_or(0), "programme");
         let click = |i| if selected.is_some() { Target::Row(i) } else { Target::Program(i) };
         list(target, rows, what, line, click, clicks);
@@ -158,6 +213,12 @@ impl View {
     }
 
     pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit, clicks: &mut Clicks) {
+        let [periods, area] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        self.draw_periods(target, periods, clicks);
+        if let Some(period) = PERIODS[self.period].0 {
+            return self.history.draw(target, area, period, clicks);
+        }
         let programs = &self.activity.programs;
         let selected = self.position();
         let Some(program) = programs.get(selected) else {
@@ -175,17 +236,35 @@ impl View {
     }
 }
 
+impl View {
+    fn draw_periods(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
+        let mut place = area;
+        for (i, (_, name)) in PERIODS.iter().enumerate() {
+            let style = if i == self.period { ACTIVE } else { DIM };
+            let text = Span::styled(format!(" {name} "), style);
+            place.width = u16::try_from(text.width()).unwrap_or(u16::MAX);
+            let shown = place.intersection(area);
+            target.render_widget(text, shown);
+            clicks.push((shown, Target::Period(i)));
+            place.x = place.x.saturating_add(place.width);
+        }
+    }
+}
+
 fn count_lines(count: usize) -> u16 {
     u16::try_from(count).unwrap_or(u16::MAX - 8).min(u16::MAX - 8)
 }
 
-fn program_line(program: &Program, selected: bool, width: usize, unit: Unit) -> Line<'static> {
+fn program_line(
+    program: &Program,
+    new: bool,
+    selected: bool,
+    width: usize,
+    unit: Unit,
+) -> Line<'static> {
     const SPARK: usize = 12;
-    let owner = match program.identity.owner {
-        Owner::User => "",
-        Owner::System => "  système",
-        Owner::Kernel => "  noyau",
-    };
+    let owner = program.identity.owner_text();
+    let tag = if new { "  nouveau" } else { "" };
     let volume = &program.volume;
     let mut right =
         amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit, width);
@@ -193,11 +272,15 @@ fn program_line(program: &Program, selected: bool, width: usize, unit: Unit) -> 
         right.insert(0, sparkline(|age| program.recent.get(age).copied(), SPARK));
     }
     let room = room(width, &right);
-    let label = shorten(&program.identity.label(), room.saturating_sub(2 + owner.chars().count()));
+    let label = shorten(
+        &program.identity.label(),
+        room.saturating_sub(2 + owner.chars().count() + tag.len()),
+    );
     let left = vec![
         marker(selected),
         Span::styled(label, if selected { STRONG } else { Style::new() }),
         Span::styled(owner, DIM),
+        Span::styled(tag, WARNING),
     ];
     row(left, right, width, selected)
 }
@@ -283,6 +366,7 @@ pub mod tests {
         };
         view.receive(Ok(report(1, 1000, flows(0))), None);
         view.receive(Ok(report(1, 2000, flows(5000))), None);
+        view.history = history::tests::with(count);
         view
     }
 

@@ -73,6 +73,8 @@ pub enum Target {
     Row(usize),
     /// A row of the list of programs, shown on another page.
     Program(usize),
+    /// A period of the page of the programs.
+    Period(usize),
 }
 
 /// The places of the last screen that can be clicked.
@@ -203,6 +205,38 @@ pub fn sparkline(at: impl Fn(usize) -> Option<f64>, width: usize) -> Span<'stati
         _ => ' ',
     });
     Span::styled(bars.collect::<String>(), Style::new().fg(Color::Indexed(67)))
+}
+
+/// Bars that fill `area`, the present on the right. `values` starts with the
+/// present. Returns the columns used.
+pub fn columns(target: &mut Frame, area: Rect, values: &[f64]) -> usize {
+    let count = values.len().max(1);
+    // With a space between two bars, if there is room.
+    let step = (usize::from(area.width) / count).clamp(1, 6);
+    let bar = step.saturating_sub(1).max(1);
+    let shown = values.iter().take(usize::from(area.width) / step);
+    let top = shown.clone().copied().fold(1.0, f64::max);
+    let rows = usize::from(area.height);
+    let levels: Vec<usize> = shown
+        .rev()
+        .map(|value| match value {
+            0.0 => 0,
+            value => ((value / top * (rows * 8) as f64).ceil() as usize).max(1),
+        })
+        .collect();
+    let lines = (0..rows).rev().map(|row| {
+        let line: String = levels
+            .iter()
+            .map(|level| {
+                let character = BARS[level.saturating_sub(row * 8).min(8)];
+                format!("{:<step$}", String::from(character).repeat(bar))
+            })
+            .collect();
+        let shade = RECEIVED.shades[row * RECEIVED.shades.len() / rows];
+        Line::styled(line, Style::new().fg(shade))
+    });
+    target.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), area);
+    levels.len() * step
 }
 
 /// Which items of a long list to show in `height` lines, so that the selected

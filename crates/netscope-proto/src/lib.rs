@@ -2,12 +2,14 @@
 //!
 //! One connection carries one request and one response, each a line of JSON.
 
+mod history;
 mod rule;
 
 use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
+pub use history::{History, KEPT_DAYS, KEPT_HOURS, MAX_PAST, Past, Usage};
 pub use rule::{Direction, Kind, MAX_PATH, Network, Rule, RuleError};
 
 pub const SOCKET: &str = "/run/netscope/netscoped.sock";
@@ -17,6 +19,8 @@ pub const MAX_LINE: usize = 4096;
 pub const MAX_ANSWER: usize = 4 * 1024 * 1024;
 /// Most flows in an answer; the most recent ones are kept.
 pub const MAX_FLOWS: usize = 1024;
+/// Users under this number belong to the system on Fedora.
+pub const FIRST_HUMAN: u32 = 1000;
 /// Most filters, on or off.
 pub const MAX_FILTERS: usize = 32;
 /// A new filter is cancelled after this time if nobody confirms it.
@@ -49,6 +53,10 @@ pub enum Request {
     DisableAll {},
     /// Which program uses the network. The first request starts the counting.
     Programs {},
+    /// What each program exchanged in the last days.
+    History {},
+    /// Erases it, from the disk too.
+    ForgetHistory {},
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +64,7 @@ pub enum Request {
 pub enum Response {
     Status(Status),
     Programs(Programs),
+    History(History),
     Refused(Refusal),
 }
 
@@ -181,6 +190,8 @@ pub enum Refusal {
     NothingToConfirm,
     /// This kernel does not let eBPF decide for programs.
     NoProgramControl,
+    /// The service was started without a file for it.
+    NoHistory,
     /// Details are in the journal of the service.
     Internal,
 }

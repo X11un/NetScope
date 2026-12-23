@@ -3,6 +3,7 @@
 
 mod deny;
 mod engine;
+mod history;
 mod kernel;
 mod observer;
 mod privileges;
@@ -20,17 +21,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use netscope_proto::{Request, Response, SOCKET};
+use history::Recorder;
+use netscope_proto::{Refusal, Request, Response, SOCKET};
 use observer::Observer;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 const HELP: &str = "\
 netscoped : le service de NetScope, qui applique les filtres.
 
-Utilisation : netscoped [--uid NUMÉRO] [--liste CHEMIN]
+Utilisation : netscoped [--uid NUMÉRO] [--liste CHEMIN] [--historique CHEMIN]
 
-  --uid NUMÉRO      utilisateur autorisé, en plus de root
-  --liste CHEMIN    où garder les filtres confirmés (par défaut : nulle part)
+  --uid NUMÉRO         utilisateur autorisé, en plus de root
+  --liste CHEMIN       où garder les filtres confirmés (par défaut : nulle part)
+  --historique CHEMIN  où garder 30 jours de totaux par programme ; sans cette
+                       option, rien n'est retenu
 
 Quand il s'arrête, quelle qu'en soit la raison, tous ses filtres cessent d'agir.
 Gardés dans la liste, ils sont désactivés au démarrage.
@@ -39,15 +43,17 @@ Gardés dans la liste, ils sont désactivés au démarrage.
 struct Options {
     user: Option<u32>,
     list: Option<PathBuf>,
+    history: Option<PathBuf>,
 }
 
 fn options() -> Option<Options> {
-    let mut options = Options { user: None, list: None };
+    let mut options = Options { user: None, list: None, history: None };
     let mut words = std::env::args_os().skip(1);
     while let Some(word) = words.next() {
         let value = words.next()?;
         match word.to_str()? {
             "--uid" => options.user = Some(value.to_str()?.parse().ok()?),
+            "--historique" => options.history = Some(value.into()),
             "--liste" => options.list = Some(value.into()),
             _ => return None,
         }
@@ -58,6 +64,7 @@ fn options() -> Option<Options> {
 struct Service {
     engine: engine::Engine<kernel::Bpf>,
     observer: Observer,
+    recorder: Option<Recorder>,
     list: Option<PathBuf>,
     /// The last writing of the list failed.
     unsaved: bool,
@@ -78,10 +85,14 @@ impl server::Handler for Service {
     fn refresh(&mut self, now: Duration) {
         self.engine.refresh(now);
         self.observer.refresh(now);
+        if let Some(recorder) = &mut self.recorder {
+            recorder.refresh(&mut self.observer, now);
+        }
     }
 
     fn wake(&self) -> Option<Duration> {
-        self.engine.trial_end().into_iter().chain(self.observer.wake()).min()
+        let recorder = self.recorder.as_ref().map(Recorder::wake);
+        [self.engine.trial_end(), self.observer.wake(), recorder].into_iter().flatten().min()
     }
 
     fn answer(&mut self, request: Request, now: Duration) -> Response {
@@ -90,6 +101,15 @@ impl server::Handler for Service {
                 Ok(programs) => Response::Programs(programs),
                 Err(refusal) => Response::Refused(refusal),
             },
+            Request::History {} | Request::ForgetHistory {} => {
+                let Some(recorder) = &mut self.recorder else {
+                    return Response::Refused(Refusal::NoHistory);
+                };
+                if request == (Request::ForgetHistory {}) {
+                    recorder.forget();
+                }
+                Response::History(recorder.answer(&mut self.observer, now))
+            }
             request => {
                 let mut response = self.engine.answer(request, now);
                 self.save();
@@ -133,11 +153,15 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     println!("netscoped : prêt, aucun filtre actif");
     let mut service = Service {
         engine: engine::Engine::new(kernel::Bpf::default(), rules),
-        observer: Observer::default(),
+        observer: Observer::new(options.history.is_some()),
+        recorder: options.history.clone().map(|path| Recorder::new(path, server::now())),
         list: options.list.clone(),
         unsaved: false,
     };
     let result = server::serve(&listener, &stop, options.user, &mut service);
+    if let Some(recorder) = &mut service.recorder {
+        recorder.finish(&mut service.observer, server::now());
+    }
     _ = fs::remove_file(socket);
     Ok(result?)
 }

@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use netscope_proto::{
-    Cause, Direction, Filter, Kind, MAX_ANSWER, Mode, Programs, Refusal, Request, Response, Rule,
-    SOCKET, State, Status,
+    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Programs, Refusal, Request,
+    Response, Rule, SOCKET, State, Status,
 };
 
 use crate::link;
@@ -20,6 +20,7 @@ const PATIENCE: Duration = Duration::from_secs(1);
 const PERIOD: Duration = Duration::from_millis(500);
 /// A little less than a second, reached at every second `PERIOD`.
 const PROGRAMS_PERIOD: Duration = Duration::from_millis(900);
+const HISTORY_PERIOD: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -54,6 +55,7 @@ impl fmt::Display for Failure {
                 Refusal::NoProgramControl => {
                     "ce noyau ne permet pas de bloquer un programme (BPF LSM absent)"
                 }
+                Refusal::NoHistory => "le service est lancé sans historique",
                 Refusal::Internal => "le service a échoué ; son journal dit pourquoi",
             },
         })
@@ -65,7 +67,7 @@ pub fn ask(request: &Request) -> Result<Status, Failure> {
     match exchange(request)? {
         Response::Status(status) => Ok(status),
         Response::Refused(refusal) => Err(Failure::Refused(refusal)),
-        Response::Programs(_) => Err(Failure::Refused(Refusal::BadRequest)),
+        _ => Err(Failure::Refused(Refusal::BadRequest)),
     }
 }
 
@@ -73,7 +75,15 @@ pub fn ask_programs() -> Result<Programs, Failure> {
     match exchange(&Request::Programs {})? {
         Response::Programs(programs) => Ok(programs),
         Response::Refused(refusal) => Err(Failure::Refused(refusal)),
-        Response::Status(_) => Err(Failure::Refused(Refusal::BadRequest)),
+        _ => Err(Failure::Refused(Refusal::BadRequest)),
+    }
+}
+
+fn ask_history(request: &Request) -> Result<History, Failure> {
+    match exchange(request)? {
+        Response::History(history) => Ok(history),
+        Response::Refused(refusal) => Err(Failure::Refused(refusal)),
+        _ => Err(Failure::Refused(Refusal::BadRequest)),
     }
 }
 
@@ -100,10 +110,14 @@ fn exchange(request: &Request) -> Result<Response, Failure> {
 
 pub enum Answer {
     /// `asked` is false for the periodic reading.
-    Filter { asked: bool, result: Result<Status, Failure> },
+    Filter {
+        asked: bool,
+        result: Result<Status, Failure>,
+    },
     /// With `link::total()` at the same moment: a second apart, a fast download
     /// would look like hidden traffic.
     Programs(Result<Programs, Failure>, Option<[u64; 2]>),
+    History(Result<History, Failure>),
 }
 
 /// Asks from its own thread, so that a slow service never freezes the screen.
@@ -118,19 +132,32 @@ impl Worker {
         let (answered, answers) = channel();
         thread::Builder::new().name("service".into()).spawn(move || {
             let mut programs_at = Instant::now();
+            let mut history_at = programs_at;
             loop {
                 let (asked, request) = match wanted.recv_timeout(PERIOD) {
                     Ok(request) => (true, request),
                     Err(RecvTimeoutError::Timeout) => (false, Request::Status {}),
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                if answered.send(Answer::Filter { asked, result: ask(&request) }).is_err() {
+                let answer = if request == (Request::ForgetHistory {}) {
+                    Answer::History(ask_history(&request))
+                } else {
+                    Answer::Filter { asked, result: ask(&request) }
+                };
+                if answered.send(answer).is_err() {
                     return;
                 }
                 if Instant::now() >= programs_at {
                     programs_at = Instant::now() + PROGRAMS_PERIOD;
                     let programs = ask_programs();
                     if answered.send(Answer::Programs(programs, link::total())).is_err() {
+                        return;
+                    }
+                }
+                if Instant::now() >= history_at {
+                    history_at = Instant::now() + HISTORY_PERIOD;
+                    let history = ask_history(&Request::History {});
+                    if answered.send(Answer::History(history)).is_err() {
                         return;
                     }
                 }

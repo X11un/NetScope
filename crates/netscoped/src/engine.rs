@@ -135,7 +135,9 @@ impl<K: Kernel> Engine<K> {
                 Ok(())
             }
             // Not about filters.
-            Request::Programs {} => Err(Refusal::BadRequest),
+            Request::Programs {} | Request::History {} | Request::ForgetHistory {} => {
+                Err(Refusal::BadRequest)
+            }
         };
         match result {
             Ok(()) => {

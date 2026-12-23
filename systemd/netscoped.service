@@ -4,7 +4,7 @@
 Description=NetScope : filtres et programmes qui utilisent le réseau
 
 [Service]
-ExecStart=/usr/local/bin/netscoped --uid @UID@ --liste /var/lib/netscope/filtres.json
+ExecStart=/usr/local/bin/netscoped --uid @UID@ --liste /var/lib/netscope/filtres.json --historique /var/lib/netscope/historique.json
 # After a crash, or "pkill -KILL" as a rescue, it comes back with every filter
 # off.
 Restart=on-failure
