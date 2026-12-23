@@ -83,7 +83,7 @@ fn quantity(amount: f64, unit: &str) -> String {
 /// A length of time: "3 h".
 pub fn ago(seconds: u64) -> String {
     match seconds {
-        0..60 => "moins d'une minute".into(),
+        0..60 => format!("{seconds} s"),
         60..3600 => format!("{} min", seconds / 60),
         3600..172_800 => format!("{} h", seconds / 3600),
         _ => format!("{} jours", seconds / 86_400),
