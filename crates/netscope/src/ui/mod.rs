@@ -1,0 +1,322 @@
+//! The interactive screen.
+
+mod rates;
+mod theme;
+
+use std::io::{self, IsTerminal};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use ratatui::Frame;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Paragraph, Wrap};
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+use crate::link;
+use crate::traffic::Traffic;
+use theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
+
+const PERIOD: Duration = Duration::from_secs(1);
+/// Longest wait for a key, so that a signal is noticed quickly.
+const MAX_WAIT: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Rates,
+    Programs,
+    Filters,
+    Network,
+    Diagnostic,
+}
+
+/// Each page, its title, and the key of its digit on a French keyboard, where
+/// digits need Shift.
+const PAGES: [(Page, &str, char); 5] = [
+    (Page::Rates, "Débit", '&'),
+    (Page::Programs, "Programmes", 'é'),
+    (Page::Filters, "Filtres", '"'),
+    (Page::Network, "Réseau", '\''),
+    (Page::Diagnostic, "Diagnostic", '('),
+];
+
+struct App {
+    page: usize,
+    traffic: Traffic,
+    /// Kernel index of the card in the frame.
+    selected: Option<u32>,
+    failure: Option<(Instant, String)>,
+    complete: bool,
+}
+
+impl App {
+    fn new() -> Self {
+        Self { page: 0, traffic: Traffic::default(), selected: None, failure: None, complete: true }
+    }
+
+    fn read_counters(&mut self) {
+        match link::read() {
+            Ok(links) => {
+                self.traffic.update(links.list, Instant::now());
+                self.complete = links.complete;
+                self.failure = None;
+                if self.position().is_none() {
+                    self.selected = self.traffic.main_card();
+                }
+            }
+            Err(error) => {
+                let since = self.failure.take().map_or_else(Instant::now, |(since, _)| since);
+                self.failure = Some((since, error.to_string()));
+            }
+        }
+    }
+
+    fn position(&self) -> Option<usize> {
+        self.traffic.cards().iter().position(|card| Some(card.link.index) == self.selected)
+    }
+
+    fn select(&mut self, down: bool) {
+        let Some(position) = self.position() else { return };
+        let wanted = if down { position + 1 } else { position.saturating_sub(1) };
+        if let Some(card) = self.traffic.cards().get(wanted) {
+            self.selected = Some(card.link.index);
+        }
+    }
+
+    /// Returns false to quit.
+    fn handle_key(&mut self, key: KeyEvent) -> bool {
+        if key.kind == KeyEventKind::Release {
+            return true;
+        }
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
+            KeyCode::Char('q') => return false,
+            KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
+            KeyCode::Left | KeyCode::BackTab => {
+                self.page = (self.page + PAGES.len() - 1) % PAGES.len();
+            }
+            KeyCode::Up if PAGES[self.page].0 == Page::Rates => self.select(false),
+            KeyCode::Down if PAGES[self.page].0 == Page::Rates => self.select(true),
+            KeyCode::Char(typed) => {
+                let digit = typed.to_digit(10).and_then(|n| usize::try_from(n).ok());
+                let wanted = PAGES
+                    .iter()
+                    .enumerate()
+                    .position(|(i, &(_, _, french))| digit == Some(i + 1) || typed == french);
+                self.page = wanted.unwrap_or(self.page);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn draw(&self, frame: &mut Frame) {
+        // The blank line under the tabs is the first to go in a small window.
+        let gap = u16::from(frame.area().height > 24);
+        let [tabs, _, body, footer] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(gap),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .areas(frame.area());
+        frame.render_widget(self.tabs(tabs.width), tabs);
+        match PAGES[self.page].0 {
+            Page::Rates => rates::draw(
+                frame,
+                body,
+                &rates::View {
+                    cards: self.traffic.cards(),
+                    selected: self.position().unwrap_or(0),
+                    stale: self.failure.is_some(),
+                },
+            ),
+            Page::Programs => coming(frame, body, "Programmes", 3),
+            Page::Filters => coming(frame, body, "Filtres", 4),
+            Page::Network => coming(frame, body, "Réseau", 5),
+            Page::Diagnostic => coming(frame, body, "Diagnostic", 5),
+        }
+        frame.render_widget(self.footer(), footer);
+    }
+
+    fn tabs(&self, width: u16) -> Line<'static> {
+        let full: usize = PAGES.iter().map(|(_, title, _)| title.chars().count() + 4).sum();
+        let brand = " NetScope  ";
+        let mut left = usize::from(width);
+        let mut spans = Vec::new();
+        if left >= full + brand.len() {
+            spans.push(Span::styled(brand, STRONG));
+            left -= brand.len();
+        }
+        for (i, (_, title, _)) in PAGES.iter().enumerate() {
+            let number = i + 1;
+            spans.push(if i == self.page {
+                Span::styled(format!(" {number} {title} "), ACTIVE_TAB)
+            } else if left >= full {
+                Span::styled(format!(" {number} {title} "), DIM)
+            } else {
+                Span::styled(format!(" {number} "), DIM)
+            });
+        }
+        Line::from(spans)
+    }
+
+    /// The keys, unless there is a problem to tell.
+    fn footer(&self) -> Line<'static> {
+        if let Some((since, reason)) = &self.failure {
+            let seconds = since.elapsed().as_secs();
+            return Line::styled(
+                format!(" ▲ Données figées depuis {seconds} s : {reason}"),
+                WARNING,
+            );
+        }
+        if !self.complete {
+            return Line::styled(" ▲ Liste incomplète : une carte peut manquer", WARNING);
+        }
+        let mut keys = vec![("←→", "page"), ("q", "quitter")];
+        if PAGES[self.page].0 == Page::Rates {
+            keys.insert(0, ("↑↓", "carte"));
+        }
+        Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
+            [Span::styled(format!(" {key} "), STRONG), Span::styled(format!("{action}  "), DIM)]
+        }))
+    }
+}
+
+/// Stands for a page that does not exist yet.
+fn coming(frame: &mut Frame, area: Rect, title: &'static str, step: u8) {
+    let place =
+        Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2).min(74), height: 4 }
+            .intersection(area);
+    let text = format!("Pas encore disponible : prévue à l'étape {step}.");
+    frame.render_widget(theme::frame(vec![Span::styled(title, STRONG)]), place);
+    frame.render_widget(
+        Paragraph::new(text).style(DIM).wrap(Wrap { trim: true }),
+        place.inner(Margin::new(2, 1)),
+    );
+}
+
+/// Gives the terminal back, however the screen ends. After a panic, the hook
+/// installed by ratatui has already done it: a second time would put the cursor
+/// back over the message.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            ratatui::restore();
+        }
+    }
+}
+
+pub fn run() -> io::Result<()> {
+    if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
+        return Err(io::Error::other(
+            "l'écran interactif demande un terminal ; essayez « netscope debit »",
+        ));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    for signal in [SIGTERM, SIGHUP, SIGINT] {
+        signal_hook::flag::register(signal, Arc::clone(&stop))?;
+    }
+    // Before try_init(), which can fail halfway.
+    let _restore = Restore;
+    let mut terminal = ratatui::try_init()?;
+    let mut app = App::new();
+    let mut next = Instant::now();
+    let mut changed = true;
+
+    while !stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= next {
+            app.read_counters();
+            changed = true;
+            // Steady pace; after a long pause, start again from now.
+            next = if now - next < PERIOD / 2 { next + PERIOD } else { now + PERIOD };
+        }
+        if changed {
+            terminal.draw(|frame| app.draw(frame))?;
+            changed = false;
+        }
+        let wait = next.saturating_duration_since(Instant::now()).min(MAX_WAIT);
+        if event::poll(wait)? {
+            match event::read()? {
+                Event::Key(key) if !app.handle_key(key) => break,
+                _ => changed = true,
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::{Link, State};
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn app(cards: u32) -> App {
+        let mut app = App::new();
+        let start = Instant::now();
+        for second in 0..70u64 {
+            let links = (1..=cards).map(|index| Link {
+                index,
+                name: format!("carte{index}"),
+                state: State::Connected,
+                loopback: false,
+                received: second * second * 50_000,
+                sent: second * 300,
+            });
+            app.traffic.update(links.collect(), start + PERIOD * u32::try_from(second).unwrap());
+        }
+        app.selected = app.traffic.main_card();
+        app
+    }
+
+    fn screen(app: &App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|frame| app.draw(frame)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    /// Every page at every size, one thread per page: there are many screens.
+    #[test]
+    fn every_window_size_can_be_drawn() {
+        std::thread::scope(|scope| {
+            for page in 0..PAGES.len() {
+                scope.spawn(move || {
+                    for cards in [0, 1, 40] {
+                        let mut app = app(cards);
+                        app.page = page;
+                        for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
+                            screen(&app, width, height);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn the_selected_card_stays_visible_and_the_others_are_counted() {
+        let mut app = app(40);
+        app.selected = Some(30);
+        for (width, height) in [(80, 24), (80, 6), (30, 12)] {
+            let text = screen(&app, width, height);
+            assert!(text.contains("▸ ● carte30"), "{width}x{height}\n{text}");
+            assert!(text.contains("autres cartes"), "{width}x{height}\n{text}");
+        }
+    }
+
+    #[test]
+    fn old_data_is_not_shown_as_current() {
+        let mut app = app(1);
+        assert!(!screen(&app, 80, 24).contains("—"));
+        app.failure = Some((Instant::now(), "raison".into()));
+        let text = screen(&app, 80, 24);
+        assert!(text.contains("Données figées") && text.contains("Réception         —"), "{text}");
+    }
+}
