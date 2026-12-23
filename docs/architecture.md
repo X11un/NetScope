@@ -73,6 +73,23 @@ demande, et retirés après 10 s sans demande.
 - Le port affiché est le plus petit des deux, presque toujours celui du service.
 - 8192 échanges suivis et 1024 envoyés au plus. Au-delà, la liste est dite incomplète.
 
+## Diagnostic
+
+Il suit la chaîne et nomme le premier maillon cassé : carte, passerelle, Internet, DNS.
+
+- La route est celle que le noyau prendrait vraiment, demandée pour cette adresse : juste
+  aussi avec un VPN.
+- Internet : ping et connexion TCP (443) vers deux opérateurs. Une seule réponse suffit.
+- Passerelle : ping et connexion TCP (80), même refusée. Sinon, la table des voisins, mais
+  seulement pour une preuve obtenue pendant l'essai : le noyau croit encore présente une box
+  qui vient de disparaître.
+- DNS : un nom inventé à chaque essai, pour qu'aucune mémoire ne réponde à la place du
+  réseau. « Ce nom n'existe pas » est la bonne réponse.
+
+Limites : un portail d'hôtel qui répond à la place d'Internet n'est pas reconnu ; un réseau
+qui n'autorise que son serveur mandataire est dit en panne ; un filtre de NetScope peut
+fausser l'essai, et la page le signale.
+
 ## Protections
 
 | Risque | Protection |
@@ -106,4 +123,5 @@ demande, et retirés après 10 s sans demande.
 
 `scripts/test-in-vm.sh` essaie le vrai service dans une machine virtuelle, sans root.
 `sudo scripts/test-service.sh` fait les mêmes essais sur le noyau en cours, dans des réseaux
-virtuels isolés.
+virtuels isolés. `scripts/test-diagnosis.sh` casse une connexion virtuelle à chaque maillon,
+sans root.

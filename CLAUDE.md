@@ -51,5 +51,5 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 ## Vérifier
 `cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`,
 `shellcheck` s'il est présent, et `scripts/test-in-vm.sh` dès que le service ou l'eBPF change
-(vrai noyau, sans root).
+(vrai noyau, sans root), et `scripts/test-diagnosis.sh` dès que le diagnostic change.
 Couleurs et cadres : seulement ceux de `ui/theme.rs`.
