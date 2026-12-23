@@ -46,5 +46,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Une passerelle qui ignore les pings n'est pas une panne si Internet répond.
 
 ## Vérifier
-`cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`.
+`cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`,
+`shellcheck` s'il est présent, et `scripts/test-in-vm.sh` dès que le service ou l'eBPF change
+(vrai noyau, sans root).
 Couleurs et cadres : seulement ceux de `ui/theme.rs`.
