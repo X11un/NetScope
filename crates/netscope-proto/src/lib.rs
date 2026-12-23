@@ -63,6 +63,8 @@ pub enum Response {
 pub struct Status {
     /// Oldest first.
     pub filters: Vec<Filter>,
+    /// The service failed to write the list: it will be lost when it stops.
+    pub unsaved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +103,8 @@ pub enum State {
 pub enum Cause {
     Requested,
     NotConfirmed,
+    /// Known from before the service started: it never turns one on by itself.
+    Restarted,
     /// The kernel removed it, as when the card goes away.
     Lost,
 }

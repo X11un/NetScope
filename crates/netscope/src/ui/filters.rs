@@ -17,7 +17,7 @@ use crate::text::shorten;
 
 const REFUSAL_TIME: Duration = Duration::from_secs(5);
 /// Lines of the frame of the selected filter.
-const DETAIL_LINES: u16 = 8;
+const DETAIL_LINES: u16 = 9;
 
 #[derive(Default)]
 pub struct Filters {
@@ -169,7 +169,7 @@ impl Filters {
             None => vec![Line::styled("Lecture…", DIM)],
             Some(Err(failure)) => vec![
                 Line::styled(format!("▲ {failure}."), WARNING),
-                Line::styled("Les filtres demandent ce service, lancé par root.", DIM),
+                Line::styled("Pour l'installer, depuis le projet : sudo scripts/install.sh", DIM),
             ],
             Some(Ok(_)) if list.is_empty() => vec![
                 Line::from("Aucun filtre."),
@@ -178,6 +178,10 @@ impl Filters {
             ],
             Some(Ok(_)) => vec![],
         };
+        if matches!(&self.last, Some(Ok(status)) if status.unsaved) {
+            let text = "▲ Liste non enregistrée : perdue à l'arrêt du service.";
+            message.push(Line::styled(text, WARNING));
+        }
         if let Some((since, failure)) = &self.refusal
             && since.elapsed() < REFUSAL_TIME
         {
@@ -315,7 +319,7 @@ pub mod tests {
         let mut filters = Filters::default();
         let list = (1..=count)
             .map(|id| filter(id, if id == count { state } else { State::Off(Cause::Requested) }));
-        filters.receive(false, Ok(Status { filters: list.collect() }));
+        filters.receive(false, Ok(Status { filters: list.collect(), unsaved: false }));
         filters
     }
 
@@ -346,7 +350,7 @@ pub mod tests {
         filters.receive(true, Err(Failure::Refused(Refusal::CardInUse)));
         assert!(filters.is_editing());
         let list = vec![filter(1, State::Confirmed), filter(2, State::Confirmed)];
-        filters.receive(true, Ok(Status { filters: list }));
+        filters.receive(true, Ok(Status { filters: list, unsaved: false }));
         assert!(!filters.is_editing());
         assert_eq!(filters.position(), 1);
     }

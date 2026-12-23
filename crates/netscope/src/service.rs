@@ -147,6 +147,7 @@ pub fn describe(state: State) -> String {
         State::Confirmed => "actif".into(),
         State::Off(Cause::Requested) => "désactivé".into(),
         State::Off(Cause::NotConfirmed) => "annulé : pas confirmé à temps".into(),
+        State::Off(Cause::Restarted) => "désactivé au démarrage du service".into(),
         State::Off(Cause::Lost) => "retiré par le noyau : la carte a-t-elle disparu ?".into(),
     }
 }

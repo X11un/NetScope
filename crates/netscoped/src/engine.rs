@@ -39,6 +39,8 @@ struct Entry {
     rule: Rule,
     mode: Option<Mode>,
     condition: Condition,
+    /// Confirmed at least once: worth keeping when the service stops.
+    kept: bool,
     /// Kept when the filter is turned off.
     blocked: Option<u64>,
 }
@@ -47,11 +49,41 @@ pub struct Engine<K> {
     kernel: K,
     entries: Vec<Entry>,
     last_id: u64,
+    /// Whether the kept rules changed since `take_change()`.
+    changed: bool,
 }
 
 impl<K: Kernel> Engine<K> {
-    pub fn new(kernel: K) -> Self {
-        Self { kernel, entries: Vec::new(), last_id: 0 }
+    /// With the rules kept from before, all off. Bad ones are left out.
+    pub fn new(kernel: K, rules: Vec<Rule>) -> Self {
+        let mut engine = Self { kernel, entries: Vec::new(), last_id: 0, changed: false };
+        for rule in rules {
+            let known = engine.entries.iter().any(|entry| entry.rule == rule);
+            if rule.check().is_ok() && !known && engine.entries.len() < MAX_FILTERS {
+                engine.push(rule, Cause::Restarted, true);
+            }
+        }
+        engine
+    }
+
+    fn push(&mut self, rule: Rule, cause: Cause, kept: bool) {
+        self.last_id += 1;
+        self.entries.push(Entry {
+            id: self.last_id,
+            rule,
+            mode: None,
+            condition: Condition::Off(cause),
+            kept,
+            blocked: None,
+        });
+    }
+
+    /// The rules to keep, if they changed since the last call.
+    pub fn take_change(&mut self) -> Option<Vec<&Rule>> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        Some(self.entries.iter().filter(|entry| entry.kept).map(|entry| &entry.rule).collect())
     }
 
     /// The end of the first trial to end.
@@ -94,7 +126,7 @@ impl<K: Kernel> Engine<K> {
             }
             Request::Delete { id } => self.position(id).map(|position| {
                 self.turn_off(position, Cause::Requested);
-                self.entries.remove(position);
+                self.changed |= self.entries.remove(position).kept;
             }),
             Request::DisableAll {} => {
                 for position in 0..self.entries.len() {
@@ -127,14 +159,7 @@ impl<K: Kernel> Engine<K> {
         if self.entries.len() >= MAX_FILTERS {
             return Err(Refusal::TooManyFilters);
         }
-        self.last_id += 1;
-        self.entries.push(Entry {
-            id: self.last_id,
-            rule,
-            mode: None,
-            condition: Condition::Off(Cause::Requested),
-            blocked: None,
-        });
+        self.push(rule, Cause::Requested, false);
         // A filter that never worked is not worth a line.
         self.turn_on(self.entries.len() - 1, now).inspect_err(|_| {
             self.entries.pop();
@@ -161,6 +186,8 @@ impl<K: Kernel> Engine<K> {
         };
         self.kernel.confirm(id)?;
         entry.condition = Condition::On(None);
+        self.changed |= !entry.kept;
+        entry.kept = true;
         Ok(())
     }
 
@@ -186,7 +213,7 @@ impl<K: Kernel> Engine<K> {
             };
             Filter { id: entry.id, rule: entry.rule.clone(), mode: entry.mode, state, blocked }
         });
-        Status { filters: filters.collect() }
+        Status { filters: filters.collect(), unsaved: false }
     }
 }
 
@@ -247,7 +274,7 @@ mod tests {
 
     /// One filter on trial since START, with the number 1.
     fn on_trial() -> Engine<Fake> {
-        let mut engine = Engine::new(Fake::default());
+        let mut engine = Engine::new(Fake::default(), Vec::new());
         assert_eq!(engine.answer(Request::Status {}, START), Response::Status(Status::default()));
         let first = states(engine.answer(add("a"), START));
         assert_eq!(first, [State::Trial { milliseconds_left: 15_000 }]);
@@ -332,6 +359,34 @@ mod tests {
         engine.kernel.on.clear();
         let now = states(engine.answer(Request::Status {}, after(1)));
         assert_eq!(now, [State::Off(Cause::Lost)]);
+    }
+
+    #[test]
+    fn only_confirmed_filters_are_kept_and_they_come_back_off() {
+        let rule = |name: &str| Rule::Program { path: format!("/{name}") };
+        let mut engine = on_trial();
+        engine.answer(add("b"), START);
+        assert_eq!(engine.take_change(), None);
+        engine.answer(Request::Confirm { id: 2 }, START);
+        assert_eq!(engine.take_change(), Some(vec![&rule("b")]));
+        // Turned off, it is still worth keeping.
+        engine.answer(Request::DisableAll {}, START);
+        assert_eq!(engine.take_change(), None);
+        engine.answer(Request::Delete { id: 2 }, START);
+        assert_eq!(engine.take_change(), Some(vec![]));
+
+        let bad = Rule::Program { path: "relative".into() };
+        let mut rules = vec![rule("a"), bad, rule("a"), rule("b")];
+        let mut engine = Engine::new(Fake::default(), rules.clone());
+        let restarted = State::Off(Cause::Restarted);
+        assert_eq!(states(engine.answer(Request::Status {}, START)), [restarted, restarted]);
+        assert!(on(&engine).is_empty());
+        // Turned on again, it is on trial as any other.
+        engine.answer(Request::Enable { id: 2 }, START);
+        assert_eq!(engine.trial_end(), Some(after(15_000)));
+
+        rules.extend((0..100).map(|i| rule(&i.to_string())));
+        assert_eq!(Engine::new(Fake::default(), rules).entries.len(), MAX_FILTERS);
     }
 
     #[test]

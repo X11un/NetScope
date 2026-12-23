@@ -7,6 +7,7 @@ mod kernel;
 mod observer;
 mod privileges;
 mod server;
+mod store;
 mod tables;
 mod traffic;
 
@@ -26,26 +27,30 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 const HELP: &str = "\
 netscoped : le service de NetScope, qui applique les filtres.
 
-Utilisation : netscoped [--uid NUMÉRO] [--socket CHEMIN]
+Utilisation : netscoped [--uid NUMÉRO] [--socket CHEMIN] [--liste CHEMIN]
 
   --uid NUMÉRO      utilisateur autorisé, en plus de root
   --socket CHEMIN   socket local (par défaut : /run/netscope/netscoped.sock)
+  --liste CHEMIN    où garder les filtres confirmés (par défaut : nulle part)
 
-Quand il s'arrête, quelle qu'en soit la raison, tous ses filtres disparaissent.
+Quand il s'arrête, quelle qu'en soit la raison, tous ses filtres cessent d'agir.
+Gardés dans la liste, ils sont désactivés au démarrage.
 ";
 
 struct Options {
     user: Option<u32>,
     socket: PathBuf,
+    list: Option<PathBuf>,
 }
 
 fn options() -> Option<Options> {
-    let mut options = Options { user: None, socket: SOCKET.into() };
+    let mut options = Options { user: None, socket: SOCKET.into(), list: None };
     let mut words = std::env::args_os().skip(1);
     while let Some(word) = words.next() {
         let value = words.next()?;
         match word.to_str()? {
             "--uid" => options.user = Some(value.to_str()?.parse().ok()?),
+            "--liste" => options.list = Some(value.into()),
             "--socket" => options.socket = value.into(),
             _ => return None,
         }
@@ -56,6 +61,20 @@ fn options() -> Option<Options> {
 struct Service {
     engine: engine::Engine<kernel::Bpf>,
     observer: Observer,
+    list: Option<PathBuf>,
+    /// The last writing of the list failed.
+    unsaved: bool,
+}
+
+impl Service {
+    fn save(&mut self) {
+        let (Some(path), Some(rules)) = (&self.list, self.engine.take_change()) else { return };
+        let result = store::write(path, &rules);
+        self.unsaved = result.is_err();
+        if let Err(error) = result {
+            eprintln!("netscoped : liste {} non enregistrée : {error}", path.display());
+        }
+    }
 }
 
 impl server::Handler for Service {
@@ -74,7 +93,14 @@ impl server::Handler for Service {
                 Ok(programs) => Response::Programs(programs),
                 Err(refusal) => Response::Refused(refusal),
             },
-            request => self.engine.answer(request, now),
+            request => {
+                let mut response = self.engine.answer(request, now);
+                self.save();
+                if let Response::Status(status) = &mut response {
+                    status.unsaved = self.unsaved;
+                }
+                response
+            }
         }
     }
 }
@@ -106,10 +132,13 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     privileges::drop_unneeded().map_err(|error| {
         format!("droits CAP_BPF, CAP_NET_ADMIN et CAP_PERFMON nécessaires : {error}")
     })?;
+    let rules = options.list.as_deref().map(store::read).unwrap_or_default();
     println!("netscoped : prêt, aucun filtre actif");
     let mut service = Service {
-        engine: engine::Engine::new(kernel::Bpf::default()),
+        engine: engine::Engine::new(kernel::Bpf::default(), rules),
         observer: Observer::default(),
+        list: options.list.clone(),
+        unsaved: false,
     };
     let result = server::serve(&listener, &stop, options.user, &mut service);
     _ = fs::remove_file(&options.socket);
