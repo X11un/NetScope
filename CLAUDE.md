@@ -19,11 +19,12 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Ne pas contourner un test qui échoue. « Ça compile » n'est pas « ça marche ».
 
 ## Filtres
-- Tout est désactivé après l'installation, et à chaque démarrage du service : les filtres
+- Tout est désactivé après l'installation, options comprises (touche `o`), et à chaque démarrage du service : les filtres
   confirmés restent seulement dans la liste.
 - Un nouveau filtre s'annule après 15 s sans confirmation. Le service décide, pas
   l'interface.
 - Une commande de secours retire tout d'un coup.
+- Une capture n'est écrite sur le disque qu'à la demande (`s`), par l'interface.
 - L'historique ne garde ni adresse ni contenu, 30 jours au plus, et reste effaçable.
 - Ne jamais remplacer un programme XDP ou tc d'un autre logiciel, ni toucher à `firewalld`.
 
@@ -34,7 +35,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
   `secours`.
 - Sans le service, Accueil (débits), Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
-  programmes : fexit. Sortie : tcx. Blocage d'un programme : BPF LSM, par le chemin du
+  programmes : fexit. Sortie et capture : tcx. Blocage d'un programme : BPF LSM, par le chemin du
   fichier exécuté. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
 - Peu de dépendances, version et documentation vérifiées avant usage. `unsafe` refusé par
   défaut, expliqué s'il est nécessaire.
@@ -62,4 +63,4 @@ regarder l'écran. Les tests ne chargent pas l'eBPF. Avant de changer l'eBPF, le
 l'installation ou le diagnostic, reprendre les bancs d'essai retirés du projet (machine
 virtuelle, sans root) : `git show 58aedba:scripts/test-in-vm.sh`, et de même
 `test-service.sh`, `test-install.sh`, `test-diagnosis.sh` et `hidden.c`. `test-service.sh` utilise
-`--socket`, retiré depuis du service : à adapter.
+`--socket`, retiré depuis du service : à adapter, avec `--donnees` pour chaque service.

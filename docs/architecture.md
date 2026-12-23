@@ -13,9 +13,14 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
 - `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
   `observer` compte par programme ; `server` tient le socket ;
-  `history` tient l'historique ;
+  `history` tient l'historique ; `capture` copie les trames ;
   `store` écrit les fichiers ; `privileges` abandonne les droits.
-- `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON.
+- `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON. Seule
+  exception : après la réponse à une demande de capture, les trames suivent sur la connexion.
+
+Les options (historique, trames, IP publique) sont gardées par le service, dans
+`/var/lib/netscope/options.json`, et éteintes au départ. Une installation plus ancienne, qui avait
+déjà un historique, le garde allumé.
 
 libbpf-rs plutôt qu'Aya : l'eBPF est écrit en C, dont libbpf est la référence, et la crate
 contient ses sources.
@@ -110,6 +115,21 @@ Restent invisibles, ou attribués à un autre :
 - un module noyau malveillant ou root, qui peut tromper tout outil de la machine. Seule une
   mesure faite ailleurs, sur la box par exemple, le montrerait.
 
+## Trames
+
+Deux programmes tcx, un par sens, copient chaque trame vers le service sans la modifier. Ils sont
+chargés au début de la capture et retirés à la fin : touche `espace`, option éteinte, ou
+interface fermée, même brutalement. Aucun droit de plus pour le service. L'interface décode les
+trames et écrit le fichier, lisible par l'utilisateur seul.
+
+- Une capture à la fois, sur une carte. 1536 octets gardés par trame ; la vraie taille est notée.
+- 50 000 trames ou 64 Mo en mémoire ; les plus anciennes sont oubliées, et la page le dit.
+- À grande vitesse, des trames sont manquées ; elles sont comptées et affichées. Pour une
+  capture complète à plusieurs Gbit/s, `tcpdump` écrit directement sur le disque.
+- Le noyau regroupe et découpe les gros envois : une trame affichée peut être plus grande que
+  celles qui passent sur le câble.
+- Ce qu'un filtre de NetScope bloque, dans un sens ou dans l'autre, n'apparaît pas.
+
 ## Diagnostic
 
 Il suit la chaîne et nomme le premier maillon cassé : carte, passerelle, Internet, DNS.
@@ -146,6 +166,8 @@ fausser l'essai, et la page le signale.
 
 - Tout programme de l'utilisateur autorisé peut commander le service, et voir les échanges de
   tous les utilisateurs.
+- L'option Trames montre à l'utilisateur autorisé, donc à tous ses programmes, le contenu non
+  chiffré des échanges de toute la machine. N'importe lequel d'entre eux peut aussi l'allumer.
 - L'historique montre à l'utilisateur autorisé l'activité réseau de tous les programmes de la
   machine, pendant 30 jours. Le fichier n'est lisible que par le service et root.
 - `CAP_PERFMON`, nécessaire pour les programmes, permet de lire la mémoire du noyau. C'est le
