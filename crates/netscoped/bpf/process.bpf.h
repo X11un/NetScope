@@ -14,6 +14,7 @@
 
 #define AF_INET 2
 #define AF_INET6 10
+#define AF_PACKET 17
 #define PATH_SIZE 256
 
 /* Only the fields used here: CO-RE finds their place in the running kernel. */
@@ -26,7 +27,12 @@ struct sock_common {
 	unsigned short skc_family;
 	struct in6_bytes skc_v6_daddr;
 };
-struct sock { struct sock_common __sk_common; };
+struct sock {
+	struct sock_common __sk_common;
+	__u16 sk_type;
+	__u16 sk_protocol;
+};
+struct inet_connection_sock { const void *icsk_ulp_ops; };
 struct socket { struct sock *sk; };
 struct msghdr { void *msg_name; int msg_namelen; };
 struct sk_buff {
@@ -120,6 +126,12 @@ static __always_inline bool is_internet(struct sock *sk)
 	__u16 family = BPF_CORE_READ(sk, __sk_common.skc_family);
 
 	return family == AF_INET || family == AF_INET6;
+}
+
+/* Also the sockets that send whole frames to a card, under the Internet ones. */
+static __always_inline bool is_network(struct sock *sk)
+{
+	return is_internet(sk) || BPF_CORE_READ(sk, __sk_common.skc_family) == AF_PACKET;
 }
 
 /* ---- Path of the program ---------------------------------------------- */

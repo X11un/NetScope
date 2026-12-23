@@ -31,6 +31,8 @@ const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
 const MAX_WAIT: Duration = Duration::from_millis(250);
 
+const NOTICE_TIME: Duration = Duration::from_secs(4);
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Rates,
@@ -62,6 +64,8 @@ struct App {
     diagnostic: diagnostic::View,
     /// To send to the service.
     request: Option<Request>,
+    /// Why the last key did nothing.
+    notice: Option<(Instant, &'static str)>,
     failure: Option<(Instant, String)>,
     complete: bool,
 }
@@ -78,6 +82,7 @@ impl App {
             network: network::View::default(),
             diagnostic: diagnostic::View::default(),
             request: None,
+            notice: None,
             failure: None,
             complete: true,
         }
@@ -120,6 +125,10 @@ impl App {
         }
     }
 
+    fn show(&mut self, wanted: Page) {
+        self.page = PAGES.iter().position(|page| page.0 == wanted).unwrap_or(0);
+    }
+
     /// Returns false to quit.
     fn handle_key(&mut self, key: KeyEvent) -> bool {
         if key.kind == KeyEventKind::Release {
@@ -135,11 +144,19 @@ impl App {
             }
             KeyCode::Char('q') => return false,
             KeyCode::Char('b') if PAGES[self.page].0 == Page::Programs => {
-                self.request = self.programs.block();
-                if self.request.is_some() {
-                    // Where the trial is shown, to keep it or not.
-                    self.page = PAGES.iter().position(|page| page.0 == Page::Filters).unwrap_or(0);
+                match self.programs.block() {
+                    Ok(request) => {
+                        self.request = Some(request);
+                        // Where the trial is shown, to keep it or not.
+                        self.show(Page::Filters);
+                    }
+                    Err(reason) => self.notice = Some((Instant::now(), reason)),
                 }
+            }
+            // A program is chosen among those that use the network.
+            KeyCode::Char('b') if PAGES[self.page].0 == Page::Filters => {
+                self.show(Page::Programs);
+                self.notice = Some((Instant::now(), "choisissez un programme, puis b"));
             }
             KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
@@ -229,6 +246,11 @@ impl App {
         }
         if !self.complete {
             return Line::styled(" ▲ Liste incomplète : une carte peut manquer", WARNING);
+        }
+        if let Some((since, text)) = self.notice
+            && since.elapsed() < NOTICE_TIME
+        {
+            return Line::styled(format!(" ▲ {text}"), WARNING);
         }
         let mut keys = vec![("←→", "page"), ("q", "quitter")];
         let what = match PAGES[self.page].0 {
@@ -320,7 +342,7 @@ pub fn run() -> io::Result<()> {
         while let Ok(answer) = service.answers.try_recv() {
             match answer {
                 Answer::Filter { asked, result } => app.filters.receive(asked, result),
-                Answer::Programs(result) => app.programs.receive(result),
+                Answer::Programs(result, cards) => app.programs.receive(result, cards),
             }
             changed = true;
         }
@@ -415,6 +437,29 @@ mod tests {
             assert!(text.contains("▸ ● carte30"), "{width}x{height}\n{text}");
             assert!(text.contains("autres cartes"), "{width}x{height}\n{text}");
         }
+    }
+
+    #[test]
+    fn b_leads_to_the_programs_and_then_blocks_one() {
+        let press = |app: &mut App| {
+            app.handle_key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE));
+        };
+        let mut app = app(1);
+        app.programs = programs::tests::with(1);
+        app.page = 2;
+        press(&mut app);
+        assert!(PAGES[app.page].0 == Page::Programs && app.request.is_none());
+        assert!(screen(&app, 80, 24).contains("choisissez un programme"));
+        press(&mut app);
+        assert!(PAGES[app.page].0 == Page::Filters);
+        assert!(matches!(app.request, Some(Request::Add { .. })));
+
+        // Without any program, the key says why it does nothing.
+        app.programs = programs::View::default();
+        app.page = 1;
+        app.request = None;
+        press(&mut app);
+        assert!(app.request.is_none() && screen(&app, 80, 24).contains("aucun programme"));
     }
 
     #[test]

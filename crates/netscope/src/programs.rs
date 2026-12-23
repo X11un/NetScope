@@ -124,15 +124,32 @@ pub struct Activity {
     pub programs: Vec<Program>,
     /// False if some traffic is missing.
     pub complete: bool,
+    /// Between the last two readings, if they can be compared.
+    elapsed: Option<f64>,
     started: u64,
     read: u64,
     totals: HashMap<FlowKey, (u64, u64)>,
 }
 
 impl Activity {
+    pub fn is_read(&self) -> bool {
+        self.read > 0
+    }
+
+    /// Seconds since the reading before, and bytes of all programs in this
+    /// time, received then sent. None if the last reading cannot be compared.
+    pub fn moved(&self) -> Option<(f64, [f64; 2])> {
+        let seconds = self.elapsed?;
+        let volumes = || self.programs.iter().map(|program| &program.volume);
+        let received: f64 = volumes().filter_map(|volume| volume.received_bytes_per_second).sum();
+        let sent: f64 = volumes().filter_map(|volume| volume.sent_bytes_per_second).sum();
+        Some((seconds, [received * seconds, sent * seconds]))
+    }
+
     pub fn update(&mut self, report: Programs) {
         let comparable = report.started == self.started && report.read > self.read;
         if report.started == self.started && !comparable {
+            self.elapsed = None;
             return; // the same reading
         }
         let elapsed = report.read.saturating_sub(self.read) as f64 / 1000.0;
@@ -200,6 +217,7 @@ impl Activity {
             b.score.total_cmp(&a.score).then(totals).then_with(|| a.identity.cmp(&b.identity))
         });
         self.complete = report.complete;
+        self.elapsed = comparable.then_some(elapsed);
         self.started = report.started;
         self.read = report.read;
         self.totals = totals;

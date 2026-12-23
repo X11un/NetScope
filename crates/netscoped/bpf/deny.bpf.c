@@ -58,9 +58,11 @@ int BPF_PROG(deny_send, struct socket *sock, struct msghdr *msg, int size, int r
 	struct sock *sk = BPF_CORE_READ(sock, sk);
 	struct peer peer = {};
 
-	if (ret || !is_internet(sk))
+	if (ret || !is_network(sk))
 		return ret;
-	peer_of_message(sk, msg, &peer);
+	/* A frame has no Internet address here: never loopback. */
+	if (is_internet(sk))
+		peer_of_message(sk, msg, &peer);
 	return decide(&peer);
 }
 
@@ -70,9 +72,10 @@ int BPF_PROG(deny_receive, struct socket *sock, struct msghdr *msg, int size, in
 	struct sock *sk = BPF_CORE_READ(sock, sk);
 	struct peer peer = {};
 
-	if (ret || !is_internet(sk))
+	if (ret || !is_network(sk))
 		return ret;
-	peer_of_socket(sk, &peer);
+	if (is_internet(sk))
+		peer_of_socket(sk, &peer);
 	return decide(&peer);
 }
 

@@ -12,7 +12,13 @@
 #define MSG_ERRQUEUE 0x2000
 #define MAX_FLOWS 8192
 
-enum { TCP = 6, UDP = 17 };
+/* TCP, UDP and PING are the numbers of the protocols; the others are ours. */
+enum kind { PING = 1, TCP = 6, UDP = 17, OTHER = 252, MPTCP = 253, FRAME = 254, RAW = 255 };
+
+#define SOCK_RAW 3
+#define IPPROTO_ICMPV6 58
+#define IPPROTO_UDPLITE 136
+#define IPPROTO_MPTCP 262
 
 /* The layouts are repeated in src/observer.rs. */
 struct flow {
@@ -64,8 +70,10 @@ static __always_inline void count(struct sock *sk, const struct peer *peer, __u8
 	__builtin_memcpy(flow.address, peer->address, 16);
 	/* Of the two ports, the lower one is nearly always the service; the
 	 * other one is picked at random for each connection. */
-	flow.served = !peer->port || (local && local < peer->port);
-	flow.port = flow.served ? local : peer->port;
+	if (protocol == TCP || protocol == UDP || protocol == MPTCP) {
+		flow.served = !peer->port || (local && local < peer->port);
+		flow.port = flow.served ? local : peer->port;
+	}
 	/* The name of the program, not of one of its threads. */
 	BPF_CORE_READ_INTO(&flow.name, task, group_leader, comm);
 
@@ -110,7 +118,7 @@ static __always_inline void remember_path(struct socket *sock)
 	struct process process = {};
 	struct program_path path = {};
 
-	if (!is_internet(BPF_CORE_READ(sock, sk)))
+	if (!is_network(BPF_CORE_READ(sock, sk)))
 		return;
 	process.pid = bpf_get_current_pid_tgid() >> 32;
 	BPF_CORE_READ_INTO(&process.name, task, group_leader, comm);
@@ -144,13 +152,19 @@ static __always_inline long bytes_done(void *ctx)
 	return (int)value;
 }
 
+/* A layer above TCP, such as kTLS, has its own functions to send and receive. */
+static __always_inline bool has_layer(struct sock *sk)
+{
+	return BPF_CORE_READ((struct inet_connection_sock *)sk, icsk_ulp_ops);
+}
+
 SEC("fexit/tcp_sendmsg")
 int BPF_PROG(tcp_sent, struct sock *sk)
 {
 	long bytes = bytes_done(ctx);
 	struct peer peer = {};
 
-	if (bytes > 0) {
+	if (bytes > 0 && !has_layer(sk)) {
 		peer_of_socket(sk, &peer);
 		count(sk, &peer, TCP, 0, bytes);
 	}
@@ -164,7 +178,7 @@ int BPF_PROG(tcp_received, struct sock *sk, struct msghdr *msg, __u64 size, int 
 	struct peer peer = {};
 
 	/* Bytes only looked at will be received again. */
-	if (bytes > 0 && !(flags & (MSG_PEEK | MSG_ERRQUEUE))) {
+	if (bytes > 0 && !(flags & (MSG_PEEK | MSG_ERRQUEUE)) && !has_layer(sk)) {
 		peer_of_socket(sk, &peer);
 		count(sk, &peer, TCP, bytes, 0);
 	}
@@ -236,6 +250,82 @@ int BPF_PROG(udp_received, struct sock *sk, struct sk_buff *skb, int length)
 	bpf_probe_read_kernel(&port, 2, udp);
 	peer.port = bpf_ntohs(port);
 	count(sk, &peer, UDP, length, 0);
+	return 0;
+}
+
+/* ---- Everything else --------------------------------------------------- */
+
+/* Every Internet socket goes through inet_sendmsg() and inet_recvmsg(). Counts
+ * those that the functions above do not see: without this, a program could hide
+ * its traffic in pings or in a protocol of its own. */
+static __always_inline void count_other(struct socket *sock, struct msghdr *msg, long received,
+					long sent)
+{
+	struct sock *sk = BPF_CORE_READ(sock, sk);
+	__u16 protocol = BPF_CORE_READ(sk, sk_protocol);
+	struct peer peer = {};
+	enum kind kind;
+
+	if (received <= 0 && sent <= 0)
+		return;
+	if (BPF_CORE_READ(sk, sk_type) == SOCK_RAW)
+		kind = RAW;
+	else if (protocol == TCP && has_layer(sk))
+		kind = TCP;
+	else if (protocol == TCP || protocol == UDP || protocol == IPPROTO_UDPLITE)
+		return;
+	else if (protocol == IPPROTO_MPTCP)
+		kind = MPTCP;
+	else if (protocol == PING || protocol == IPPROTO_ICMPV6)
+		kind = PING;
+	else
+		kind = OTHER;
+	peer_of_message(sk, msg, &peer);
+	if (kind != TCP && kind != MPTCP)
+		peer.port = 0;
+	count(sk, &peer, kind, received, sent);
+}
+
+SEC("fexit/inet_sendmsg")
+int BPF_PROG(other_sent_v4, struct socket *sock, struct msghdr *msg)
+{
+	count_other(sock, msg, 0, bytes_done(ctx));
+	return 0;
+}
+
+SEC("fexit/inet6_sendmsg")
+int BPF_PROG(other_sent_v6, struct socket *sock, struct msghdr *msg)
+{
+	count_other(sock, msg, 0, bytes_done(ctx));
+	return 0;
+}
+
+SEC("fexit/inet_recvmsg")
+int BPF_PROG(other_received_v4, struct socket *sock, struct msghdr *msg, __u64 size, int flags)
+{
+	if (!(flags & (MSG_PEEK | MSG_ERRQUEUE)))
+		count_other(sock, msg, bytes_done(ctx), 0);
+	return 0;
+}
+
+SEC("fexit/inet6_recvmsg")
+int BPF_PROG(other_received_v6, struct socket *sock, struct msghdr *msg, __u64 size, int flags)
+{
+	if (!(flags & (MSG_PEEK | MSG_ERRQUEUE)))
+		count_other(sock, msg, bytes_done(ctx), 0);
+	return 0;
+}
+
+/* Whole frames, handed to the card. What such a socket receives is a copy of
+ * the traffic of others: not counted. */
+SEC("fexit/packet_sendmsg")
+int BPF_PROG(frame_sent, struct socket *sock)
+{
+	long bytes = bytes_done(ctx);
+	struct peer peer = {};
+
+	if (bytes > 0)
+		count(BPF_CORE_READ(sock, sk), &peer, FRAME, 0, bytes);
 	return 0;
 }
 

@@ -164,6 +164,12 @@ fn decode(key: &[u8], value: &[u8]) -> Option<(Duration, Flow)> {
         protocol: match key[22] {
             6 => Protocol::Tcp,
             17 => Protocol::Udp,
+            1 => Protocol::Ping,
+            // Not numbers of protocols: see `enum kind`.
+            252 => Protocol::Other,
+            253 => Protocol::Mptcp,
+            254 => Protocol::Frame,
+            255 => Protocol::Raw,
             _ => return None,
         },
         served: key[23] != 0,
@@ -197,7 +203,7 @@ mod tests {
         assert_eq!((flow.received, flow.sent, flow.executable), (5, 7, None));
 
         assert!(decode(&key[1..], &value).is_none());
-        key[22] = 1;
+        key[22] = 2;
         assert!(decode(&key, &value).is_none());
     }
 }

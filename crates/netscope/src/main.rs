@@ -1,6 +1,7 @@
 //! NetScope: shows what the network of this machine does.
 
 mod diagnosis;
+mod gap;
 mod link;
 mod netlink;
 mod probe;

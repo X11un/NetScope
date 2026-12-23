@@ -112,17 +112,11 @@ fn check_dns() -> Vec<(String, Dns)> {
     results
 }
 
-fn is_real(card: &link::Link) -> bool {
-    std::path::Path::new("/sys/class/net").join(&card.name).join("device").exists()
-}
-
 /// Takes a few seconds at most.
 pub fn run() -> Result<Report, String> {
     let links = link::read().map_err(|error| error.to_string())?.list;
-    let outside = || links.iter().filter(|link| !link.loopback);
-    let any_real = outside().any(is_real);
-    let cards = outside()
-        .filter(|link| !any_real || is_real(link))
+    let cards = link::real(&links)
+        .into_iter()
         .map(|link| Card { name: link.name.clone(), state: link.state })
         .collect();
     thread::scope(|scope| {

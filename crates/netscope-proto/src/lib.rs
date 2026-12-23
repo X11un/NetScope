@@ -154,6 +154,14 @@ pub struct Flow {
 pub enum Protocol {
     Tcp,
     Udp,
+    /// TCP over several paths at once.
+    Mptcp,
+    Ping,
+    /// Packets that the program builds itself.
+    Raw,
+    /// Whole frames, handed to the card: the address is not known.
+    Frame,
+    Other,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

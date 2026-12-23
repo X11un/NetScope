@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::theme::{DIM, FRAME_WIDTH, STRONG, WARNING, amount, frame, window};
+use crate::gap::Gap;
 use crate::programs::{Activity, Exchange, Identity, Owner, Program, Volume};
 use crate::service::Failure;
 use crate::text::{Unit, escape, shorten};
@@ -20,22 +21,45 @@ pub struct View {
     activity: Activity,
     /// None until the first answer.
     last: Option<Result<(), Failure>>,
+    gap: Gap,
+    /// `link::total()` at the last comparison.
+    cards: Option<[u64; 2]>,
     /// The busiest one until the user chooses.
     selected: Option<Identity>,
 }
 
 impl View {
-    pub fn receive(&mut self, result: Result<Programs, Failure>) {
+    /// `cards` is `link::total()` at the same moment.
+    pub fn receive(&mut self, result: Result<Programs, Failure>, cards: Option<[u64; 2]>) {
         self.last = Some(match result {
             Ok(report) => {
                 self.activity.update(report);
+                self.compare(cards);
                 Ok(())
             }
             Err(failure) => {
                 self.activity = Activity::default();
+                self.gap = Gap::default();
+                self.cards = None;
                 Err(failure)
             }
         });
+    }
+
+    fn compare(&mut self, cards: Option<[u64; 2]>) {
+        let Some((seconds, programs)) = self.activity.moved() else {
+            // The first reading. A reading seen twice changes nothing.
+            self.cards = self.cards.or(cards);
+            return;
+        };
+        if let (Some(now), Some(before)) = (cards, self.cards) {
+            // A card that went away takes its total with it: skip this time.
+            let moved = [0, 1].map(|i| now[i].checked_sub(before[i]));
+            if let [Some(received), Some(sent)] = moved {
+                self.gap.add(seconds, [received as f64, sent as f64], programs);
+            }
+        }
+        self.cards = cards;
     }
 
     fn position(&self) -> usize {
@@ -54,10 +78,32 @@ impl View {
         }
     }
 
-    /// Asks to block the selected program. None if its file is not known.
-    pub fn block(&self) -> Option<Request> {
-        let path = self.activity.programs.get(self.position())?.path.clone()?;
-        Some(Request::Add { rule: Rule::Program { path } })
+    /// Asks to block the selected program, or says why it cannot be.
+    pub fn block(&self) -> Result<Request, &'static str> {
+        let program = self.activity.programs.get(self.position());
+        let program = program.ok_or("aucun programme à bloquer")?;
+        let path = program.path.clone();
+        let path = path.ok_or("le fichier de ce programme est inconnu : blocage impossible")?;
+        Ok(Request::Add { rule: Rule::Program { path } })
+    }
+
+    /// Lines about what the list lacks.
+    fn doubts(&self, width: usize, unit: Unit) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        if let Some([received, sent]) = self.gap.unexplained() {
+            let volume = Volume {
+                received_bytes_per_second: Some(received),
+                sent_bytes_per_second: Some(sent),
+                ..Volume::default()
+            };
+            let text = shorten("▲ Sans programme connu", room(width, unit));
+            lines.push(row(vec![Span::styled(text, WARNING)], &volume, width, unit));
+        }
+        if !self.activity.complete && self.activity.is_read() {
+            let text = "▲ Liste incomplète : trop d'échanges à suivre";
+            lines.push(Line::styled(text, WARNING));
+        }
+        lines
     }
 
     pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit) {
@@ -75,16 +121,19 @@ impl View {
         };
         if let Some((text, style)) = message {
             let place = Rect { height: 4, ..area }.intersection(area);
+            let mut text = vec![Line::styled(text, style)];
+            text.extend(self.doubts(place.width.saturating_sub(4).into(), unit));
             target.render_widget(frame(vec![Span::styled("Programmes", STRONG)]), place);
             target.render_widget(
-                Paragraph::new(text).style(style).wrap(Wrap { trim: true }),
+                Paragraph::new(text).wrap(Wrap { trim: true }),
                 place.inner(Margin::new(2, 1)),
             );
             return;
         }
 
         let selected = self.position();
-        let warning = u16::from(!self.activity.complete);
+        let width = usize::from(area.width.saturating_sub(4));
+        let warning = lines(self.doubts(width, unit).len());
         let wanted = lines(programs.len()) + 2 + warning;
         let height =
             if area.height < BOTH_FRAMES { area.height } else { wanted.min(area.height / 2) };
@@ -106,16 +155,14 @@ impl View {
     fn draw_programs(&self, target: &mut Frame, area: Rect, selected: usize, unit: Unit) {
         let programs = &self.activity.programs;
         let inside = area.inner(Margin::new(2, 1));
-        let warning = usize::from(!self.activity.complete);
-        let height = usize::from(inside.height).saturating_sub(warning);
+        let doubts = self.doubts(inside.width.into(), unit);
+        let height = usize::from(inside.height).saturating_sub(doubts.len());
         let (shown, hidden) = window(programs.len(), selected, height);
         let width = usize::from(inside.width);
         let mut lines: Vec<Line> =
             shown.map(|i| program_line(&programs[i], i == selected, width, unit)).collect();
         lines.extend(others(hidden, "programme"));
-        if warning > 0 {
-            lines.push(Line::styled("▲ Liste incomplète : trop d'échanges à suivre", WARNING));
-        }
+        lines.extend(doubts);
         target.render_widget(frame(vec![Span::styled("Programmes", STRONG)]), area);
         target.render_widget(Paragraph::new(lines), inside);
     }
@@ -195,15 +242,25 @@ fn peer_line(exchange: &Exchange, width: usize, unit: Unit) -> Line<'static> {
     let protocol = match peer.protocol {
         Protocol::Tcp => "tcp",
         Protocol::Udp => "udp",
+        Protocol::Mptcp => "mptcp",
+        Protocol::Ping => "ping",
+        Protocol::Raw => "paquets bruts",
+        Protocol::Frame => "trames directes",
+        Protocol::Other => "autre protocole",
     };
     // "vers" would be wrong: here the other machine came to us.
-    let port = if peer.served {
+    let port = if peer.port == 0 {
+        format!(" {protocol}")
+    } else if peer.served {
         format!(" ici {protocol} {}", peer.port)
     } else {
         format!(" {protocol} {}", peer.port)
     };
-    let address =
-        shorten(&peer.address.to_string(), room(width, unit).saturating_sub(port.len() + 2));
+    let address = match peer.protocol {
+        Protocol::Frame => "adresse inconnue".into(),
+        _ => peer.address.to_string(),
+    };
+    let address = shorten(&address, room(width, unit).saturating_sub(port.len() + 2));
     let text = vec![Span::raw(format!("  {address}")), Span::styled(port, DIM)];
     row(text, &exchange.volume, width, unit)
 }
@@ -224,9 +281,26 @@ pub mod tests {
             });
             flows.collect()
         };
-        view.receive(Ok(report(1, 1000, flows(0))));
-        view.receive(Ok(report(1, 2000, flows(5000))));
+        view.receive(Ok(report(1, 1000, flows(0))), None);
+        view.receive(Ok(report(1, 2000, flows(5000))), None);
         view
+    }
+
+    #[test]
+    fn traffic_of_no_program_is_told_even_with_an_empty_list() {
+        for flows in [0, 1] {
+            let mut view = View::default();
+            for second in 1..60u64 {
+                let list = (0..flows).map(|i| flow(i, "known", "10.0.0.2", second)).collect();
+                view.receive(Ok(report(1, second * 1000, list)), Some([0, second * 5_000_000]));
+            }
+            let text: Vec<String> =
+                view.doubts(71, Unit::Bytes).iter().map(ToString::to_string).collect();
+            assert!(text[0].contains("Sans programme connu") && text[0].contains("Mo/s"));
+            // A new service counts from zero: the comparison starts again.
+            view.receive(Err(Failure::Absent), None);
+            assert!(view.gap.unexplained().is_none());
+        }
     }
 
     #[test]
@@ -234,7 +308,7 @@ pub mod tests {
         let mut view = with(3);
         view.select(true);
         assert_eq!(view.activity.programs[view.position()].identity.name, "prog01");
-        view.receive(Ok(report(1, 3000, vec![flow(1, "prog01", "10.0.0.2", 9)])));
+        view.receive(Ok(report(1, 3000, vec![flow(1, "prog01", "10.0.0.2", 9)])), None);
         assert_eq!(view.position(), 0);
         view.select(false);
         assert_eq!(view.activity.programs[view.position()].identity.name, "prog01");

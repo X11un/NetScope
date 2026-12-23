@@ -101,6 +101,24 @@ pub fn read() -> Result<Links, Error> {
     Ok(Links { list, complete: consistent && !skipped })
 }
 
+/// The cards that are a device, or all but loopback if there is none. Traffic
+/// through a bridge or a VPN also goes through one of these.
+pub fn real<'a>(links: impl IntoIterator<Item = &'a Link>) -> Vec<&'a Link> {
+    let outside: Vec<&Link> = links.into_iter().filter(|link| !link.loopback).collect();
+    let device = |link: &&Link| {
+        std::path::Path::new("/sys/class/net").join(&link.name).join("device").exists()
+    };
+    let real: Vec<&Link> = outside.iter().copied().filter(device).collect();
+    if real.is_empty() { outside } else { real }
+}
+
+/// Bytes that the real cards carried since they exist, received then sent.
+pub fn total() -> Option<[u64; 2]> {
+    let links = read().ok()?.list;
+    let real = real(&links);
+    Some([real.iter().map(|link| link.received).sum(), real.iter().map(|link| link.sent).sum()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

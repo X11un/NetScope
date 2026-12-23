@@ -13,6 +13,7 @@ use netscope_proto::{
     SOCKET, State, Status,
 };
 
+use crate::link;
 use crate::text::escape;
 
 const PATIENCE: Duration = Duration::from_secs(1);
@@ -99,11 +100,10 @@ fn exchange(request: &Request) -> Result<Response, Failure> {
 
 pub enum Answer {
     /// `asked` is false for the periodic reading.
-    Filter {
-        asked: bool,
-        result: Result<Status, Failure>,
-    },
-    Programs(Result<Programs, Failure>),
+    Filter { asked: bool, result: Result<Status, Failure> },
+    /// With `link::total()` at the same moment: a second apart, a fast download
+    /// would look like hidden traffic.
+    Programs(Result<Programs, Failure>, Option<[u64; 2]>),
 }
 
 /// Asks from its own thread, so that a slow service never freezes the screen.
@@ -129,7 +129,8 @@ impl Worker {
                 }
                 if Instant::now() >= programs_at {
                     programs_at = Instant::now() + PROGRAMS_PERIOD;
-                    if answered.send(Answer::Programs(ask_programs())).is_err() {
+                    let programs = ask_programs();
+                    if answered.send(Answer::Programs(programs, link::total())).is_err() {
                         return;
                     }
                 }

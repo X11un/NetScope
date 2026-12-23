@@ -150,7 +150,7 @@ impl Filters {
                 ("Échap", "annuler"),
             ];
         }
-        let mut keys = vec![("n", "nouveau")];
+        let mut keys = vec![("n", "nouveau"), ("b", "programme")];
         if !self.list().is_empty() {
             keys.insert(0, ("↑↓", "filtre"));
             keys.push(("x", "tout désactiver"));
@@ -174,7 +174,7 @@ impl Filters {
             Some(Ok(_)) if list.is_empty() => vec![
                 Line::from("Aucun filtre."),
                 Line::styled("n : bloquer une adresse, un port ou un protocole.", DIM),
-                Line::styled("Pour un programme : page Programmes, touche b.", DIM),
+                Line::styled("b : choisir un programme à bloquer.", DIM),
             ],
             Some(Ok(_)) => vec![],
         };
