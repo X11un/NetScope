@@ -400,15 +400,4 @@ pub mod tests {
         assert_eq!(explanation.mark, Mark::Doubt);
         assert!(explanation.verdict.contains("IPv6"));
     }
-
-    /// For scripts/test-diagnosis.sh, which runs it in several networks.
-    #[test]
-    #[ignore = "contacts the network"]
-    fn print_the_diagnosis() {
-        let explanation = explain(&run().unwrap());
-        println!("{} {}", explanation.verdict, explanation.advice.join(" "));
-        for Row { mark, link, subject, state } in explanation.rows {
-            println!("{mark:?} {link} {subject} {state}");
-        }
-    }
 }

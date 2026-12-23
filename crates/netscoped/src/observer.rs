@@ -21,7 +21,7 @@ const TABLE_SIZE: usize = 8192;
 
 struct Running {
     /// First field, so that they are detached before the programs are freed.
-    links: Vec<Link>,
+    _links: Vec<Link>,
     object: Object,
     started: Duration,
     asked: Duration,
@@ -68,12 +68,11 @@ fn start(now: Duration) -> Result<Running, Refusal> {
         .map(|program| program.attach())
         .collect::<Result<_, _>>()
         .map_err(|error| internal("accroche de l'observation", error))?;
-    Ok(Running { links, object, started: now, asked: now })
+    Ok(Running { _links: links, object, started: now, asked: now })
 }
 
 impl Running {
     fn read(&self, now: Duration) -> Result<Programs, Refusal> {
-        debug_assert!(!self.links.is_empty());
         let table_of_flows = table(&self.object, "flows")?;
         // Bounded even if programs add flows faster than they are read.
         let keys: Vec<Vec<u8>> = table_of_flows.keys().take(2 * TABLE_SIZE).collect();

@@ -27,10 +27,9 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 const HELP: &str = "\
 netscoped : le service de NetScope, qui applique les filtres.
 
-Utilisation : netscoped [--uid NUMÉRO] [--socket CHEMIN] [--liste CHEMIN]
+Utilisation : netscoped [--uid NUMÉRO] [--liste CHEMIN]
 
   --uid NUMÉRO      utilisateur autorisé, en plus de root
-  --socket CHEMIN   socket local (par défaut : /run/netscope/netscoped.sock)
   --liste CHEMIN    où garder les filtres confirmés (par défaut : nulle part)
 
 Quand il s'arrête, quelle qu'en soit la raison, tous ses filtres cessent d'agir.
@@ -39,19 +38,17 @@ Gardés dans la liste, ils sont désactivés au démarrage.
 
 struct Options {
     user: Option<u32>,
-    socket: PathBuf,
     list: Option<PathBuf>,
 }
 
 fn options() -> Option<Options> {
-    let mut options = Options { user: None, socket: SOCKET.into(), list: None };
+    let mut options = Options { user: None, list: None };
     let mut words = std::env::args_os().skip(1);
     while let Some(word) = words.next() {
         let value = words.next()?;
         match word.to_str()? {
             "--uid" => options.user = Some(value.to_str()?.parse().ok()?),
             "--liste" => options.list = Some(value.into()),
-            "--socket" => options.socket = value.into(),
             _ => return None,
         }
     }
@@ -127,8 +124,8 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     for signal in [SIGTERM, SIGINT, SIGHUP] {
         signal_hook::low_level::pipe::register(signal, stopper.try_clone()?)?;
     }
-    let listener = listen(&options.socket)
-        .map_err(|error| format!("socket {} : {error}", options.socket.display()))?;
+    let socket = Path::new(SOCKET);
+    let listener = listen(socket).map_err(|error| format!("socket {SOCKET} : {error}"))?;
     privileges::drop_unneeded().map_err(|error| {
         format!("droits CAP_BPF, CAP_NET_ADMIN et CAP_PERFMON nécessaires : {error}")
     })?;
@@ -141,7 +138,7 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
         unsaved: false,
     };
     let result = server::serve(&listener, &stop, options.user, &mut service);
-    _ = fs::remove_file(&options.socket);
+    _ = fs::remove_file(socket);
     Ok(result?)
 }
 
