@@ -29,7 +29,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - `netscope`, l'interface, n'a aucun privilège. `netscoped`, le service, garde le minimum
   de capacités, reçoit des demandes précises par socket Unix et vérifie leur auteur.
 - Sans le service, Débit, Réseau et Diagnostic marchent ; les autres pages expliquent.
-- eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Sortie : tcx. Programmes :
+- eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
+  programmes : fexit. Sortie : tcx. Programmes :
   cgroup. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
 - Peu de dépendances, version et documentation vérifiées avant usage. `unsafe` refusé par
   défaut, expliqué s'il est nécessaire.
