@@ -1,0 +1,44 @@
+# Installed by scripts/install.sh, which replaces @UID@ with the user allowed
+# to command the service.
+[Unit]
+Description=NetScope : filtres et programmes qui utilisent le réseau
+
+[Service]
+ExecStart=/usr/local/bin/netscoped --uid @UID@ --liste /var/lib/netscope/filtres.json
+# After a crash, or "pkill -KILL" as a rescue, it comes back with every filter
+# off.
+Restart=on-failure
+RestartSec=1
+
+# A user made for the service alone, without any file but its own.
+DynamicUser=yes
+RuntimeDirectory=netscope
+StateDirectory=netscope
+StateDirectoryMode=0700
+UMask=0077
+
+# Load eBPF programs, attach them to cards, attach them to kernel functions.
+AmbientCapabilities=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+CapabilityBoundingSet=CAP_BPF CAP_NET_ADMIN CAP_PERFMON
+SystemCallArchitectures=native
+SystemCallFilter=@system-service bpf capset perf_event_open
+SystemCallErrorNumber=EPERM
+# The local socket, and questions to the kernel: no Internet.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target
