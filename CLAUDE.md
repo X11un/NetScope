@@ -31,7 +31,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
   de capacités, reçoit des demandes précises par socket Unix et vérifie leur auteur.
 - Tout passe par l'écran interactif : pas de commandes sans écran ni de `--json`, sauf
   `secours`.
-- Sans le service, Débit, Réseau et Diagnostic marchent ; les autres pages expliquent.
+- Sans le service, Accueil (débits), Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
   programmes : fexit. Sortie : tcx. Blocage d'un programme : BPF LSM, par le chemin du
   fichier exécuté. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
@@ -47,13 +47,18 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Requête des liens : toujours avec `IFLA_EXT_MASK`.
 - Un résultat partiel ou périmé doit se voir.
 - Toute liste et toute table eBPF a une taille maximale ; pas de recherche linéaire répétée.
-- Un programme peut se cacher hors de TCP et UDP : toute nouvelle façon d'envoyer va dans
-  `scripts/hidden.c`. Comparer aux cartes : des octets lus au même instant, jamais des débits.
+- Un programme peut se cacher hors de TCP et UDP (ping, MPTCP, kTLS, trames). Comparer aux cartes : des octets lus au même instant, jamais des débits.
 - Une passerelle qui ignore les pings n'est pas une panne si Internet répond.
 
+## Écran
+- Couleurs, cadres et listes : seulement ceux de `ui/theme.rs`. Rien de coupé sans le dire ;
+  utilisable en 80×24, deux colonnes à partir de `WIDE`.
+- Toute action à la souris existe aussi au clavier ; toute touche est dans l'aide (`?`).
+
 ## Vérifier
-`cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`,
-`shellcheck` s'il est présent, et `scripts/test-in-vm.sh` dès que le service ou l'eBPF change
-(vrai noyau, sans root), et `scripts/test-diagnosis.sh` dès que le diagnostic change, et
-`scripts/test-install.sh` dès que l'unité systemd, l'installation ou la liste gardée change.
-Couleurs et cadres : seulement ceux de `ui/theme.rs`.
+`cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`, puis
+regarder l'écran. Les tests ne chargent pas l'eBPF. Avant de changer l'eBPF, le service,
+l'installation ou le diagnostic, reprendre les bancs d'essai retirés du projet (machine
+virtuelle, sans root) : `git show 58aedba:scripts/test-in-vm.sh`, et de même
+`test-service.sh`, `test-install.sh`, `test-diagnosis.sh` et `hidden.c`. `test-service.sh` utilise
+`--socket`, retiré depuis du service : à adapter.

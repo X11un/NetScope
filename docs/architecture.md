@@ -77,8 +77,8 @@ demande, et retirés après 10 s sans demande.
 
 ### Un programme qui se cache
 
-`scripts/hidden.c` envoie des données de dix façons discrètes ; les essais vérifient que
-chacune est vue, à l'octet près, et bloquée : faux nom, fichier effacé, `io_uring`, `sendfile`,
+Dix façons discrètes d'envoyer des données ont été essayées ; chacune est vue, à l'octet
+près, et bloquée : faux nom, fichier effacé, `io_uring`, `sendfile`,
 processus éclair, MPTCP, kTLS, données dans des pings, protocole inconnu, trames directes.
 
 Pour le reste, la page compare les octets des cartes à ceux des programmes. « Sans programme
@@ -138,11 +138,3 @@ fausser l'essai, et la page le signale.
   passer.
 - XDP générique (`eno1`) : le paquet est refusé après le pilote. Même résultat, plus de
   processeur par paquet ; le coût sur `eno1` n'a pas été mesuré.
-
-## Essayer
-
-`scripts/test-in-vm.sh` essaie le vrai service dans une machine virtuelle, sans root.
-`sudo scripts/test-service.sh` fait les mêmes essais sur le noyau en cours, dans des réseaux
-virtuels isolés. `scripts/test-diagnosis.sh` casse une connexion virtuelle à chaque maillon,
-sans root. `scripts/test-install.sh` installe et désinstalle dans un Fedora virtuel, avec son
-systemd et SELinux actif ; il réutilise l'image que `test-in-vm.sh` construit.
