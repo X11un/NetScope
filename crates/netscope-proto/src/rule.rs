@@ -51,17 +51,18 @@ pub enum RuleError {
     BadPath,
 }
 
+/// Whether the kernel could give this name to a card.
+pub fn is_card_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_CARD
+        && !name.bytes().any(|byte| byte == 0 || byte == b'/')
+}
+
 impl Rule {
     /// The checks that the types do not make. The service relies on them.
     pub fn check(&self) -> Result<(), RuleError> {
         match self {
-            Self::Traffic { card, .. }
-                if card.is_empty()
-                    || card.len() > MAX_CARD
-                    || card.bytes().any(|byte| byte == 0 || byte == b'/') =>
-            {
-                Err(RuleError::BadCard)
-            }
+            Self::Traffic { card, .. } if !is_card_name(card) => Err(RuleError::BadCard),
             Self::Traffic { port: Some(0), .. }
             | Self::Traffic { port: Some(_), protocol: Some(Kind::Ping), .. } => {
                 Err(RuleError::BadPort)

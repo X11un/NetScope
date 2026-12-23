@@ -2,6 +2,7 @@
 //!
 //! One connection carries one request and one response, each a line of JSON.
 
+mod frame;
 mod history;
 mod rule;
 
@@ -9,8 +10,9 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
+pub use frame::{FRAME_HEADER, Frame, Item, MAX_CAPTURED, missed, next_item};
 pub use history::{History, KEPT_DAYS, KEPT_HOURS, MAX_PAST, Past, Usage};
-pub use rule::{Direction, Kind, MAX_PATH, Network, Rule, RuleError};
+pub use rule::{Direction, Kind, MAX_PATH, Network, Rule, RuleError, is_card_name};
 
 pub const SOCKET: &str = "/run/netscope/netscoped.sock";
 /// Longest request.
@@ -57,6 +59,49 @@ pub enum Request {
     History {},
     /// Erases it, from the disk too.
     ForgetHistory {},
+    /// Turns an option on or off. Off, the history is also erased.
+    SetOption {
+        option: Choice,
+        on: bool,
+    },
+    /// The frames of a card, until the connection is closed: see `Item`.
+    Capture {
+        card: String,
+    },
+}
+
+/// What is not in the basic tool. Everything is off until the user wants it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Options {
+    /// Totals of each program for 30 days.
+    pub history: bool,
+    /// Whether frames can be captured, with their content.
+    pub capture: bool,
+    /// Whether the interface asks Cloudflare for the public address.
+    pub public_address: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    History,
+    Capture,
+    PublicAddress,
+}
+
+impl Options {
+    pub fn get_mut(&mut self, choice: Choice) -> &mut bool {
+        match choice {
+            Choice::History => &mut self.history,
+            Choice::Capture => &mut self.capture,
+            Choice::PublicAddress => &mut self.public_address,
+        }
+    }
+
+    pub fn has(mut self, choice: Choice) -> bool {
+        *self.get_mut(choice)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +110,8 @@ pub enum Response {
     Status(Status),
     Programs(Programs),
     History(History),
+    /// Frames follow.
+    Capturing,
     Refused(Refusal),
 }
 
@@ -74,6 +121,8 @@ pub struct Status {
     pub filters: Vec<Filter>,
     /// The service failed to write the list: it will be lost when it stops.
     pub unsaved: bool,
+    #[serde(default)]
+    pub options: Options,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,8 +239,11 @@ pub enum Refusal {
     NothingToConfirm,
     /// This kernel does not let eBPF decide for programs.
     NoProgramControl,
-    /// The service was started without a file for it.
+    /// This option is off.
     NoHistory,
+    NoCapture,
+    /// Only one at a time.
+    CaptureInUse,
     /// Details are in the journal of the service.
     Internal,
 }

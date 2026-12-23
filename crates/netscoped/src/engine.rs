@@ -135,9 +135,11 @@ impl<K: Kernel> Engine<K> {
                 Ok(())
             }
             // Not about filters.
-            Request::Programs {} | Request::History {} | Request::ForgetHistory {} => {
-                Err(Refusal::BadRequest)
-            }
+            Request::Programs {}
+            | Request::History {}
+            | Request::ForgetHistory {}
+            | Request::SetOption { .. }
+            | Request::Capture { .. } => Err(Refusal::BadRequest),
         };
         match result {
             Ok(()) => {
@@ -215,7 +217,7 @@ impl<K: Kernel> Engine<K> {
             };
             Filter { id: entry.id, rule: entry.rule.clone(), mode: entry.mode, state, blocked }
         });
-        Status { filters: filters.collect(), unsaved: false }
+        Status { filters: filters.collect(), ..Status::default() }
     }
 }
 

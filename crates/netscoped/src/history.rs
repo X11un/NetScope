@@ -169,7 +169,7 @@ impl Recorder {
         // The totals stay: what is already counted must not come back.
         let totals = mem::take(&mut self.ledger.totals);
         self.ledger = Ledger { totals, ..Ledger::new(History::default(), clock()) };
-        store::forget_aside(&self.path);
+        store::forget(&self.path);
         self.save();
     }
 

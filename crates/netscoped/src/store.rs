@@ -1,7 +1,8 @@
 //! Keeps the confirmed filters, and the history, each in a file.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use serde::Serialize;
@@ -32,16 +33,19 @@ pub fn read<T: DeserializeOwned + Default>(path: &Path) -> T {
     })
 }
 
-/// Removes what `read` set aside.
-pub fn forget_aside(path: &Path) {
-    // Nearly always there is none.
+/// Removes the file, and what `read` set aside.
+pub fn forget(path: &Path) {
+    // Nothing to do for one that is not there.
+    _ = fs::remove_file(path);
     _ = fs::remove_file(path.with_extension("illisible"));
 }
 
 /// The old file stays whole until the new one is.
 pub fn write(path: &Path, content: &impl Serialize) -> io::Result<()> {
     let next = path.with_extension("nouveau");
-    let mut file = File::create(&next)?;
+    // Only for the service, wherever the directory is.
+    let mut file =
+        OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&next)?;
     file.write_all(&serde_json::to_vec(content)?)?;
     file.sync_data()?;
     fs::rename(next, path)
@@ -65,7 +69,7 @@ mod tests {
         fs::write(&path, "[{\"program\":").unwrap();
         assert_eq!(read::<Vec<Rule>>(&path), []);
         assert!(!path.exists() && directory.join("liste.illisible").exists());
-        forget_aside(&path);
+        forget(&path);
         assert!(!directory.join("liste.illisible").exists());
         assert!(write(&directory.join("absent/liste.json"), &[0]).is_err());
         fs::remove_dir_all(directory).unwrap();

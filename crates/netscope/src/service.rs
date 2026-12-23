@@ -55,7 +55,9 @@ impl fmt::Display for Failure {
                 Refusal::NoProgramControl => {
                     "ce noyau ne permet pas de bloquer un programme (BPF LSM absent)"
                 }
-                Refusal::NoHistory => "le service est lancé sans historique",
+                Refusal::NoHistory => "l'historique est désactivé : touche o pour l'activer",
+                Refusal::NoCapture => "la capture est désactivée : touche o pour l'activer",
+                Refusal::CaptureInUse => "une autre capture est déjà en cours",
                 Refusal::Internal => "le service a échoué ; son journal dit pourquoi",
             },
         })
@@ -87,13 +89,14 @@ fn ask_history(request: &Request) -> Result<History, Failure> {
     }
 }
 
-fn exchange(request: &Request) -> Result<Response, Failure> {
+/// The answer, and the rest of what the service sends.
+pub fn open(request: &Request) -> Result<(Response, BufReader<UnixStream>), Failure> {
     let path = std::env::var_os("NETSCOPE_SOCKET").map_or_else(|| SOCKET.into(), PathBuf::from);
     let mut stream = UnixStream::connect(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => Failure::Absent,
         _ => Failure::Silent,
     })?;
-    let mut exchange = || {
+    let exchange = || {
         stream.set_read_timeout(Some(PATIENCE))?;
         stream.set_write_timeout(Some(PATIENCE))?;
         let mut line = serde_json::to_vec(request)?;
@@ -102,10 +105,15 @@ fn exchange(request: &Request) -> Result<Response, Failure> {
         _ = stream.write_all(&line);
         let mut answer = Vec::new();
         let limit = MAX_ANSWER.try_into().unwrap_or(u64::MAX);
-        BufReader::new(&stream).take(limit).read_until(b'\n', &mut answer)?;
-        Ok::<Response, std::io::Error>(serde_json::from_slice(&answer)?)
+        let mut reader = BufReader::new(stream);
+        (&mut reader).take(limit).read_until(b'\n', &mut answer)?;
+        Ok::<_, std::io::Error>((serde_json::from_slice(&answer)?, reader))
     };
     exchange().map_err(|_| Failure::Silent)
+}
+
+fn exchange(request: &Request) -> Result<Response, Failure> {
+    open(request).map(|(response, _)| response)
 }
 
 pub enum Answer {

@@ -6,14 +6,14 @@
 
 use std::fs;
 use std::os::fd::AsFd;
-use std::ptr::{self, NonNull};
 
 use libbpf_rs::query::LinkTypeInfo;
-use libbpf_rs::{AsRawLibbpf, Link, Object, ProgramMut, Xdp, XdpFlags};
+use libbpf_rs::{Link, Object, ProgramMut, Xdp, XdpFlags};
+use libbpf_sys::BPF_F_BEFORE;
 use netscope_proto::{Direction, Mode, Refusal, Rule};
 use rustix::net::{AddressFamily, SocketFlags, SocketType, netdevice, socket_with};
 
-use crate::kernel::{Aligned, internal, open, read_u64, write};
+use crate::kernel::{Aligned, attach_tcx, internal, open, read_u64, write};
 use crate::tables::{self, MAX_RULES};
 
 static OBJECT: &Aligned<[u8]> =
@@ -47,6 +47,10 @@ impl Place {
             return Err(Refusal::UnsupportedCard);
         }
         Ok(Self { card: i32::try_from(index).map_err(|_| Refusal::UnknownCard)?, direction })
+    }
+
+    pub fn card(self) -> i32 {
+        self.card
     }
 }
 
@@ -131,31 +135,6 @@ fn attach_arriving(program: &ProgramMut, card: i32) -> Result<(Link, Mode), Refu
     Ok((link, mode))
 }
 
-/// Adds the program to those of others, before them: one that ends the chain
-/// would hide this one, which never does.
-#[expect(unsafe_code, reason = "libbpf-rs 0.28 has no function for tcx")]
-fn attach_leaving(program: &ProgramMut, card: i32) -> Result<Link, Refusal> {
-    let options = libbpf_sys::bpf_tcx_opts {
-        sz: size_of::<libbpf_sys::bpf_tcx_opts>(),
-        flags: libbpf_sys::BPF_F_BEFORE,
-        ..Default::default()
-    };
-    // SAFETY: the program is loaded and lives during the call, and the options
-    // are complete, with their size. libbpf keeps neither pointer.
-    let link = unsafe {
-        libbpf_sys::bpf_program__attach_tcx(
-            program.as_libbpf_object().as_ptr(),
-            card,
-            ptr::from_ref(&options),
-        )
-    };
-    // On failure, libbpf 1.x returns null and sets errno.
-    let link = NonNull::new(link)
-        .ok_or_else(|| internal("accroche tcx", std::io::Error::last_os_error()))?;
-    // SAFETY: a link that libbpf just created, which nobody else owns.
-    Ok(unsafe { Link::from_ptr(link) })
-}
-
 impl Traffic {
     pub fn start(place: Place, id: u64, rule: &Rule, end: u64) -> Result<Self, Refusal> {
         let slot = Slot { id, rule: rule.clone(), end, before: 0 };
@@ -167,7 +146,9 @@ impl Traffic {
                     let (link, mode) = attach_arriving(&program, place.card)?;
                     (link, Some(mode))
                 }
-                Direction::Out => (attach_leaving(&program, place.card)?, None),
+                // First: a program of others that ends the chain would hide this
+                // one, which never does.
+                Direction::Out => (attach_tcx(&program, place.card, BPF_F_BEFORE)?, None),
             }
         };
         Ok(Self { link, object, place, mode, slots: vec![Some(slot)] })

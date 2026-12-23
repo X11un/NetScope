@@ -22,7 +22,12 @@ pub trait Handler {
     fn refresh(&mut self, now: Duration);
     /// When something will be due.
     fn wake(&self) -> Option<Duration>;
+    /// `Response::Capturing` starts a stream: then `stream()` gives the rest.
     fn answer(&mut self, request: Request, now: Duration) -> Response;
+    /// Adds what is new to `output`. Returns false when it is over.
+    fn stream(&mut self, output: &mut Vec<u8>) -> bool;
+    /// The client that had the stream left.
+    fn end_stream(&mut self);
 }
 
 /// CLOCK_MONOTONIC, the clock of `bpf_ktime_get_ns()` too.
@@ -36,7 +41,8 @@ struct Client {
     input: Vec<u8>,
     /// What is left to send, once there is an answer.
     output: Vec<u8>,
-    until: Duration,
+    /// None for a stream, which lasts as long as its client.
+    until: Option<Duration>,
 }
 
 /// Who may ask: root and one user. The kernel vouches for the identity.
@@ -56,6 +62,10 @@ fn line(response: &Response) -> Vec<u8> {
 }
 
 impl Client {
+    fn is_stream(&self) -> bool {
+        self.until.is_none()
+    }
+
     /// Reads what came. Returns the request, or None if it is not complete.
     fn read(&mut self) -> io::Result<Option<Result<Request, Refusal>>> {
         let mut buffer = [0; MAX_LINE];
@@ -95,6 +105,13 @@ impl Client {
 
     /// Goes on with this client. Returns whether it is still there.
     fn advance(&mut self, handler: &mut impl Handler) -> bool {
+        if self.is_stream() {
+            // Nothing more to ask: if something comes, it is the end.
+            let mut byte = [0];
+            let silent = matches!(&self.stream.read(&mut byte),
+                Err(error) if error.kind() == ErrorKind::WouldBlock);
+            return silent && (self.output.is_empty() || self.write().is_ok());
+        }
         if self.output.is_empty() {
             let response = match self.read() {
                 Ok(None) => return true,
@@ -103,6 +120,10 @@ impl Client {
                 Err(_) => return false,
             };
             self.output = line(&response);
+            if response == Response::Capturing {
+                self.until = None;
+                return true;
+            }
         }
         self.write().is_ok() && !self.output.is_empty()
     }
@@ -119,16 +140,26 @@ pub fn serve(
     let mut clients: Vec<Client> = Vec::new();
     loop {
         handler.refresh(now());
-        clients.retain(|client| client.until > now());
+        clients.retain(|client| client.until.is_none_or(|until| until > now()));
+        clients.retain_mut(|client| {
+            !client.is_stream() || handler.stream(&mut client.output) || {
+                handler.end_stream();
+                false
+            }
+        });
 
-        let next = clients.iter().map(|client| client.until).chain(handler.wake()).min();
+        let next = clients.iter().filter_map(|client| client.until).chain(handler.wake()).min();
         let wait = next.map(|time| time.saturating_sub(now()));
         let wait = wait.and_then(|wait| Timespec::try_from(wait).ok());
         // While all places are taken, new clients wait in the queue of the socket.
         let accept = if clients.len() < MAX_CLIENTS { PollFlags::IN } else { PollFlags::empty() };
         let mut sources = vec![PollFd::new(stop, PollFlags::IN), PollFd::new(listener, accept)];
         sources.extend(clients.iter().map(|client| {
-            let wanted = if client.output.is_empty() { PollFlags::IN } else { PollFlags::OUT };
+            let wanted = match (client.output.is_empty(), client.is_stream()) {
+                (true, _) => PollFlags::IN,
+                (false, true) => PollFlags::IN | PollFlags::OUT,
+                (false, false) => PollFlags::OUT,
+            };
             PollFd::new(&client.stream, wanted)
         }));
         match poll(&mut sources, wait.as_ref()) {
@@ -141,7 +172,13 @@ pub fn serve(
         }
 
         let mut ready_clients = ready[2..].iter();
-        clients.retain_mut(|client| ready_clients.next() != Some(&true) || client.advance(handler));
+        clients.retain_mut(|client| {
+            let stays = ready_clients.next() != Some(&true) || client.advance(handler);
+            if !stays && client.is_stream() {
+                handler.end_stream();
+            }
+            stays
+        });
 
         if ready[1] {
             match listener.accept() {
@@ -149,7 +186,7 @@ pub fn serve(
                     stream.set_nonblocking(true)?;
                     // Strangers are answered at once and never take a place.
                     if is_allowed(&stream, user) {
-                        let until = now() + CLIENT_TIME;
+                        let until = Some(now() + CLIENT_TIME);
                         clients.push(Client {
                             stream,
                             input: Vec::new(),
@@ -188,6 +225,10 @@ mod tests {
         fn wake(&self) -> Option<Duration> {
             None
         }
+        fn stream(&mut self, _: &mut Vec<u8>) -> bool {
+            false
+        }
+        fn end_stream(&mut self) {}
         fn answer(&mut self, request: Request, _: Duration) -> Response {
             match request {
                 Request::Programs {} => Response::Programs(large()),

@@ -5,9 +5,12 @@
 //! soon as this process ends, whatever the reason.
 
 use std::fmt::Display;
+use std::ptr::{self, NonNull};
 use std::time::Duration;
 
-use libbpf_rs::{Map, MapCore, MapFlags, Object, ObjectBuilder, OpenObject};
+use libbpf_rs::{
+    AsRawLibbpf, Link, Map, MapCore, MapFlags, Object, ObjectBuilder, OpenObject, ProgramMut,
+};
 use netscope_proto::{Mode, Refusal, Rule};
 
 use crate::deny::Deny;
@@ -43,6 +46,31 @@ pub fn write(object: &Object, name: &str, key: &[u8], value: &[u8]) -> Result<()
 pub fn read_u64(object: &Object, name: &str, key: &[u8]) -> Option<u64> {
     let value = table(object, name).ok()?.lookup(key, MapFlags::ANY).ok()??;
     Some(u64::from_ne_bytes(value.try_into().ok()?))
+}
+
+/// Adds the program to those of others on this card, at the place that `flags`
+/// tells.
+#[expect(unsafe_code, reason = "libbpf-rs 0.28 has no function for tcx")]
+pub fn attach_tcx(program: &ProgramMut, card: i32, flags: u32) -> Result<Link, Refusal> {
+    let options = libbpf_sys::bpf_tcx_opts {
+        sz: size_of::<libbpf_sys::bpf_tcx_opts>(),
+        flags,
+        ..Default::default()
+    };
+    // SAFETY: the program is loaded and lives during the call, and the options
+    // are complete, with their size. libbpf keeps neither pointer.
+    let link = unsafe {
+        libbpf_sys::bpf_program__attach_tcx(
+            program.as_libbpf_object().as_ptr(),
+            card,
+            ptr::from_ref(&options),
+        )
+    };
+    // On failure, libbpf 1.x returns null and sets errno.
+    let link = NonNull::new(link)
+        .ok_or_else(|| internal("accroche tcx", std::io::Error::last_os_error()))?;
+    // SAFETY: a link that libbpf just created, which nobody else owns.
+    Ok(unsafe { Link::from_ptr(link) })
 }
 
 /// The value of the table `ends`.

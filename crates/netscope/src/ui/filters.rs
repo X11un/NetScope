@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use netscope_proto::{Direction, Filter, Request, Rule, State, Status, TRIAL_SECONDS};
+use netscope_proto::{Direction, Filter, Options, Request, Rule, State, Status, TRIAL_SECONDS};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Rect};
@@ -61,6 +61,14 @@ impl Filters {
         match &self.last {
             Some(Ok(status)) => &status.filters,
             _ => &[],
+        }
+    }
+
+    /// None without the service.
+    pub fn options(&self) -> Option<Options> {
+        match &self.last {
+            Some(Ok(status)) => Some(status.options),
+            _ => None,
         }
     }
 
@@ -333,11 +341,23 @@ pub mod tests {
     }
 
     /// `count` filters; the last one, selected, has this state.
+    impl Filters {
+        pub fn with_options(mut self, options: Options) -> Self {
+            if let Some(Ok(status)) = &mut self.last {
+                status.options = options;
+            }
+            self
+        }
+    }
+
     pub fn with(count: u64, state: State) -> Filters {
         let mut filters = Filters::default();
         let list = (1..=count)
             .map(|id| filter(id, if id == count { state } else { State::Off(Cause::Requested) }));
-        filters.receive(false, Ok(Status { filters: list.collect(), unsaved: false }));
+        filters.receive(
+            false,
+            Ok(Status { filters: list.collect(), unsaved: false, ..Status::default() }),
+        );
         filters
     }
 
@@ -368,7 +388,7 @@ pub mod tests {
         filters.receive(true, Err(Failure::Refused(Refusal::CardInUse)));
         assert!(filters.is_editing());
         let list = vec![filter(1, State::Confirmed), filter(2, State::Confirmed)];
-        filters.receive(true, Ok(Status { filters: list, unsaved: false }));
+        filters.receive(true, Ok(Status { filters: list, unsaved: false, ..Status::default() }));
         assert!(!filters.is_editing());
         assert_eq!(filters.position(), 1);
     }

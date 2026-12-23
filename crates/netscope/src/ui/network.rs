@@ -92,18 +92,21 @@ fn read_public() -> Public {
 pub struct View {
     task: Task<Result<Snapshot, String>>,
     public: Task<Public>,
+    shows_public: bool,
     first: usize,
     /// The first line when the end of the list is shown, set by drawing.
     last_first: Cell<usize>,
 }
 
 impl View {
-    pub fn work(&mut self, shown: bool) -> bool {
+    /// `public` tells if the public address is wanted.
+    pub fn work(&mut self, shown: bool, public: bool) -> bool {
         let changed = self.task.poll();
         if shown && self.task.is_older(PERIOD) {
             self.task.start(read);
         }
-        if shown && self.public.is_older(PUBLIC_PERIOD) {
+        self.shows_public = public;
+        if shown && public && self.public.is_older(PUBLIC_PERIOD) {
             self.public.start(read_public);
         }
         self.public.poll() || changed
@@ -144,7 +147,9 @@ impl View {
         let mut access = access(snapshot, &names);
         // An old answer may be the one of another network.
         let last = self.public.last.as_ref().filter(|(at, _)| at.elapsed() < PUBLIC_FRESH);
-        access.extend(public(last.map(|(_, public)| public), snapshot));
+        if self.shows_public {
+            access.extend(public(last.map(|(_, public)| public), snapshot));
+        }
         let cards = cards(snapshot);
         let routes = routes(snapshot, &names);
         let (left, right) = split(rest, 0, 0);

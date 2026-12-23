@@ -3,10 +3,12 @@
 mod diagnostic;
 mod filters;
 mod form;
+mod frames;
 mod graph;
 mod history;
 mod home;
 mod network;
+mod options;
 mod programs;
 mod theme;
 
@@ -31,12 +33,14 @@ use crate::service::{Answer, Worker};
 use crate::text::Unit;
 use crate::traffic::Traffic;
 use filters::Filters;
-use netscope_proto::Request;
+use netscope_proto::{Options, Request};
 use theme::{ACCENT, ACTIVE, Clicks, DIM, Target, WARNING, keys, text_panel, wrapped_height};
 
 const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
 const MAX_WAIT: Duration = Duration::from_millis(250);
+
+const CAPTURE_WAIT: Duration = Duration::from_millis(50);
 
 const NOTICE_TIME: Duration = Duration::from_secs(4);
 
@@ -47,16 +51,19 @@ enum Page {
     Filters,
     Network,
     Diagnostic,
+    Frames,
 }
 
 /// Each page, its title, and the key of its digit on a French keyboard, where
 /// digits need Shift.
-const PAGES: [(Page, &str, char); 5] = [
+const PAGES: [(Page, &str, char); 6] = [
     (Page::Home, "Accueil", '&'),
     (Page::Programs, "Programmes", 'é'),
     (Page::Filters, "Filtres", '"'),
     (Page::Network, "Réseau", '\''),
     (Page::Diagnostic, "Diagnostic", '('),
+    // Last: it is only there with its option.
+    (Page::Frames, "Trames", '-'),
 ];
 
 struct App {
@@ -69,6 +76,8 @@ struct App {
     programs: programs::View,
     network: network::View,
     diagnostic: diagnostic::View,
+    frames: frames::View,
+    options: options::View,
     /// To send to the service.
     request: Option<Request>,
     /// Why the last key did nothing.
@@ -92,6 +101,8 @@ impl App {
             programs: programs::View::default(),
             network: network::View::default(),
             diagnostic: diagnostic::View::default(),
+            frames: frames::View::default(),
+            options: options::View::default(),
             request: None,
             notice: None,
             erasing: None,
@@ -122,8 +133,40 @@ impl App {
     /// whether something changed.
     fn work(&mut self) -> bool {
         let page = PAGES[self.page].0;
-        let network = self.network.work(page == Page::Network);
-        self.diagnostic.work(page == Page::Diagnostic) || network
+        let public = self.options().public_address;
+        // Each one must run.
+        [
+            self.network.work(page == Page::Network, public),
+            self.diagnostic.work(page == Page::Diagnostic),
+            self.frames.work(),
+        ]
+        .contains(&true)
+    }
+
+    fn options(&self) -> Options {
+        self.filters.options().unwrap_or_default()
+    }
+
+    /// Those that the options show.
+    fn pages(&self) -> &'static [(Page, &'static str, char)] {
+        // While the service does not answer, a capture made before stays.
+        let known = self.filters.options();
+        let frames = known.map_or(self.page == PAGES.len() - 1, |options| options.capture);
+        if frames { &PAGES } else { &PAGES[..PAGES.len() - 1] }
+    }
+
+    /// After an answer of the service.
+    fn follow_options(&mut self) {
+        if self.filters.options().is_some_and(|options| !options.capture) {
+            self.frames.close();
+            if self.page >= self.pages().len() {
+                self.page = 0;
+            }
+        }
+    }
+
+    fn card_name(&self) -> Option<&str> {
+        self.position().map(|i| self.traffic.cards()[i].link.name.as_str())
     }
 
     fn position(&self) -> Option<usize> {
@@ -154,6 +197,13 @@ impl App {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
             // Any key closes the help, and does nothing else.
             _ if self.help => self.help = false,
+            _ if self.options.shown => {
+                self.request = self.options.handle(key.code, self.filters.options());
+            }
+            code if PAGES[self.page].0 == Page::Frames && {
+                let card = self.card_name().map(str::to_owned);
+                self.frames.handle(code, card.as_deref())
+            } => {}
             _ if PAGES[self.page].0 == Page::Filters && self.filters.takes(key.code) => {
                 let cards = self.traffic.cards().iter().filter(|card| !card.link.loopback);
                 let names: Vec<String> = cards.map(|card| card.link.name.clone()).collect();
@@ -193,10 +243,12 @@ impl App {
                 }
             }
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('o') => self.options.shown = true,
             KeyCode::Char('u') => self.unit = self.unit.other(),
-            KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
+            KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % self.pages().len(),
             KeyCode::Left | KeyCode::BackTab => {
-                self.page = (self.page + PAGES.len() - 1) % PAGES.len();
+                let count = self.pages().len();
+                self.page = (self.page + count - 1) % count;
             }
             KeyCode::Char('r') if PAGES[self.page].0 == Page::Diagnostic => self.diagnostic.again(),
             KeyCode::Up if PAGES[self.page].0 == Page::Network => self.network.scroll(false),
@@ -207,7 +259,8 @@ impl App {
             KeyCode::Down if PAGES[self.page].0 == Page::Home => self.select(true),
             KeyCode::Char(typed) => {
                 let digit = typed.to_digit(10).and_then(|n| usize::try_from(n).ok());
-                let wanted = PAGES
+                let wanted = self
+                    .pages()
                     .iter()
                     .enumerate()
                     .position(|(i, &(_, _, french))| digit == Some(i + 1) || typed == french);
@@ -233,13 +286,19 @@ impl App {
                         self.programs.pick(row);
                         self.show(Page::Programs);
                     }
+                    Some(Target::Row(row)) if self.options.shown => {
+                        self.options.pick(row);
+                        let space = KeyCode::Char(' ');
+                        self.request = self.options.handle(space, self.filters.options());
+                    }
                     Some(Target::Row(row)) => match PAGES[self.page].0 {
                         Page::Home => self.pick(row),
                         Page::Programs => self.programs.pick(row),
                         Page::Filters => self.filters.pick(row),
+                        Page::Frames => self.frames.pick(row),
                         Page::Network | Page::Diagnostic => {}
                     },
-                    None => self.help = false,
+                    None => (self.help, self.options.shown) = (false, false),
                 }
                 return;
             }
@@ -278,8 +337,13 @@ impl App {
             Page::Filters => self.filters.draw(frame, body, &mut clicks),
             Page::Network => self.network.draw(frame, body),
             Page::Diagnostic => self.diagnostic.draw(frame, body, self.filters.any_active()),
+            Page::Frames => self.frames.draw(frame, body, self.card_name(), &mut clicks),
         }
         frame.render_widget(self.footer(footer.width), footer);
+        if self.options.shown {
+            clicks.clear();
+            self.options.draw(frame, body, self.filters.options(), &mut clicks);
+        }
         if self.help {
             clicks.clear();
             draw_help(frame, body);
@@ -288,29 +352,34 @@ impl App {
     }
 
     fn draw_header(&self, frame: &mut Frame, area: Rect, clicks: &mut Clicks) {
-        // A new program must be seen from every page.
-        let mark = |page: Page| {
-            if page == Page::Programs && self.programs.new_count() > 0 { "▲ " } else { "" }
+        // What must be seen from every page.
+        let mark = |page: Page| match page {
+            Page::Programs if self.programs.new_count() > 0 => " ▲",
+            Page::Frames if self.frames.is_running() => " ●",
+            _ => "",
         };
-        let full: usize = PAGES
-            .iter()
-            .map(|(page, title, _)| title.chars().count() + 4 + mark(*page).chars().count())
-            .sum();
+        let pages = self.pages();
+        let width = usize::from(area.width);
+        let marks: usize = pages.iter().map(|(page, ..)| mark(*page).chars().count()).sum();
+        let titles: usize = pages.iter().map(|(_, title, _)| title.chars().count()).sum();
         let summary = self.filters.summary();
         let brand = " NetScope  ";
         let mut spans = Vec::new();
-        // The state of the filters is worth more than the name.
-        if usize::from(area.width) >= full + brand.len() + summary.width() + 2 {
+        // The state of the filters is worth more than spaces and names.
+        let full = titles + marks + 4 * pages.len();
+        let tight = titles + marks + 3 * pages.len();
+        let needed = summary.width() + 2;
+        if width >= full + brand.len() + needed {
             spans.push(Span::styled(brand, ACCENT));
         }
-        let names = usize::from(area.width) >= full;
-        for (i, (page, title, _)) in PAGES.iter().enumerate() {
-            let mark = mark(*page);
+        let end = if width >= full + needed { " " } else { "" };
+        let names = width >= tight + needed || width >= tight && needed == 2;
+        for (i, (page, title, _)) in pages.iter().enumerate() {
             let number = i + 1;
             let text = if names || i == self.page {
-                format!(" {number} {title} {mark}")
+                format!(" {number} {title}{}{end}", mark(*page))
             } else {
-                format!(" {number} ")
+                format!(" {number}{end}")
             };
             let tab = Span::styled(text, if i == self.page { ACTIVE } else { DIM });
             let before: usize = spans.iter().map(Span::width).sum();
@@ -355,21 +424,30 @@ impl App {
             Page::Filters => self.filters.keys(),
             Page::Network => vec![("↑↓", "défiler")],
             Page::Diagnostic => vec![("r", "refaire l'essai")],
+            Page::Frames => self.frames.keys(),
         };
-        if !(self.filters.is_editing() && PAGES[self.page].0 == Page::Filters) {
-            shown.extend([("←→", "page"), ("?", "aide"), ("q", "quitter")]);
+        let typing = match PAGES[self.page].0 {
+            Page::Filters => self.filters.is_editing(),
+            Page::Frames => self.frames.is_typing(),
+            _ => false,
+        };
+        if !typing {
+            shown.extend([("←→", "page"), ("o", "options"), ("?", "aide"), ("q", "quitter")]);
         }
-        if keys(&shown).width() > width.into() {
-            // The help has them all.
-            shown.retain(|(key, _)| *key != "←→");
+        // The help has them all.
+        for less in ["←→", "Fin", "o"] {
+            if keys(&shown).width() > width.into() {
+                shown.retain(|(key, _)| *key != less);
+            }
         }
         keys(&shown)
     }
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    const HELP: [(&str, &str); 15] = [
-        ("1 à 5, ←→", "changer de page"),
+    const HELP: [(&str, &str); 17] = [
+        ("1 à 6, ←→", "changer de page"),
+        ("o", "options : historique, trames, IP publique"),
         ("↑↓", "choisir une ligne, ou défiler"),
         ("u", "débits en octets ou en bits"),
         ("b", "bloquer un programme"),
@@ -381,6 +459,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("Suppr", "supprimer le filtre"),
         ("x", "désactiver tous les filtres"),
         ("r", "refaire le diagnostic"),
+        ("/  s", "trames : filtrer, enregistrer"),
         ("souris", "cliquer sur un onglet ou une ligne"),
         ("Maj+souris", "sélectionner du texte à copier"),
         ("q", "quitter"),
@@ -469,7 +548,10 @@ pub fn run() -> io::Result<()> {
         }
         while let Ok(answer) = service.answers.try_recv() {
             match answer {
-                Answer::Filter { asked, result } => app.filters.receive(asked, result),
+                Answer::Filter { asked, result } => {
+                    app.filters.receive(asked, result);
+                    app.follow_options();
+                }
                 Answer::Programs(result, cards) => app.programs.receive(result, cards),
                 Answer::History(result) => app.programs.receive_history(result),
             }
@@ -480,7 +562,9 @@ pub fn run() -> io::Result<()> {
             terminal.draw(|frame| clicks = app.draw(frame))?;
             changed = false;
         }
-        let wait = next.saturating_duration_since(Instant::now()).min(MAX_WAIT);
+        // Frames wait in the kernel, which drops them once it is full.
+        let longest = if app.frames.is_running() { CAPTURE_WAIT } else { MAX_WAIT };
+        let wait = next.saturating_duration_since(Instant::now()).min(longest);
         if event::poll(wait)? {
             match event::read()? {
                 Event::Key(key) if !app.handle_key(key) => break,
@@ -549,6 +633,8 @@ mod tests {
                         app.programs = programs::tests::with(cards);
                         app.network = network::tests::with(cards);
                         app.diagnostic = diagnostic::tests::with(cards);
+                        app.frames = frames::tests::with(cards);
+                        app.options.shown = cards == 40 && page == 0;
                         app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
                         if cards == 0 && page == 2 {
                             app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
@@ -656,5 +742,27 @@ mod tests {
                 assert!(text.contains(expected), "{width} {expected}\n{text}");
             }
         }
+    }
+
+    #[test]
+    fn the_frames_are_there_only_with_their_option() {
+        let mut app = app(1);
+        let press = |app: &mut App, key| {
+            app.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+        };
+        for (on, page) in [(false, 0), (true, 5)] {
+            let options = Options { capture: on, ..Options::default() };
+            app.filters = filters::tests::with(1, State::Confirmed).with_options(options);
+            app.follow_options();
+            press(&mut app, '6');
+            assert_eq!(app.page, page);
+            let text = screen(&app, 100, 24);
+            assert_eq!(text.contains("6 Trames"), on, "{text}");
+            assert!(text.contains("1 filtre "), "{text}");
+        }
+        // Turned off while it is shown.
+        app.filters = filters::tests::with(1, State::Confirmed);
+        app.follow_options();
+        assert_eq!(app.page, 0);
     }
 }

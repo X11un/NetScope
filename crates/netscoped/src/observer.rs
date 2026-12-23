@@ -37,8 +37,8 @@ pub struct Observer {
 }
 
 impl Observer {
-    pub fn new(permanent: bool) -> Self {
-        Self { permanent, ..Self::default() }
+    pub fn set_permanent(&mut self, permanent: bool) {
+        self.permanent = permanent;
     }
 
     pub fn refresh(&mut self, now: Duration) {

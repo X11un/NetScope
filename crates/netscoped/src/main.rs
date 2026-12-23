@@ -1,6 +1,7 @@
 //! The privileged part of NetScope: loads the eBPF program and applies the
 //! filters asked by the interface through a local socket.
 
+mod capture;
 mod deny;
 mod engine;
 mod history;
@@ -21,63 +22,146 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use capture::Capture;
 use history::Recorder;
-use netscope_proto::{Refusal, Request, Response, SOCKET};
+use netscope_proto::{Choice, Options, Refusal, Request, Response, SOCKET, is_card_name};
 use observer::Observer;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+
+/// The files of the data directory.
+const OPTIONS: &str = "options.json";
+const FILTERS: &str = "filtres.json";
+const HISTORY: &str = "historique.json";
 
 const HELP: &str = "\
 netscoped : le service de NetScope, qui applique les filtres.
 
-Utilisation : netscoped [--uid NUMÉRO] [--liste CHEMIN] [--historique CHEMIN]
+Utilisation : netscoped [--uid NUMÉRO] [--donnees DOSSIER]
 
-  --uid NUMÉRO         utilisateur autorisé, en plus de root
-  --liste CHEMIN       où garder les filtres confirmés (par défaut : nulle part)
-  --historique CHEMIN  où garder 30 jours de totaux par programme ; sans cette
-                       option, rien n'est retenu
+  --uid NUMÉRO       utilisateur autorisé, en plus de root
+  --donnees DOSSIER  où garder les options, les filtres confirmés et l'historique
+                     (par défaut : /run/netscope, vidé quand la machine s'arrête)
 
 Quand il s'arrête, quelle qu'en soit la raison, tous ses filtres cessent d'agir.
 Gardés dans la liste, ils sont désactivés au démarrage.
 ";
 
-struct Options {
+struct Arguments {
     user: Option<u32>,
-    list: Option<PathBuf>,
-    history: Option<PathBuf>,
+    data: PathBuf,
 }
 
-fn options() -> Option<Options> {
-    let mut options = Options { user: None, list: None, history: None };
+fn arguments() -> Option<Arguments> {
+    let mut arguments = Arguments { user: None, data: "/run/netscope".into() };
     let mut words = std::env::args_os().skip(1);
     while let Some(word) = words.next() {
         let value = words.next()?;
         match word.to_str()? {
-            "--uid" => options.user = Some(value.to_str()?.parse().ok()?),
-            "--historique" => options.history = Some(value.into()),
-            "--liste" => options.list = Some(value.into()),
+            "--uid" => arguments.user = Some(value.to_str()?.parse().ok()?),
+            "--donnees" => arguments.data = value.into(),
             _ => return None,
         }
     }
-    Some(options)
+    Some(arguments)
 }
+
+/// Between two readings of the frames.
+const CAPTURE_PERIOD: Duration = Duration::from_millis(50);
 
 struct Service {
     engine: engine::Engine<kernel::Bpf>,
     observer: Observer,
+    options: Options,
     recorder: Option<Recorder>,
-    list: Option<PathBuf>,
+    capture: Option<Capture>,
+    /// The directory of the files.
+    data: PathBuf,
     /// The last writing of the list failed.
     unsaved: bool,
 }
 
 impl Service {
+    fn new(data: PathBuf) -> Self {
+        // Under systemd it is there already. Never /var/lib/netscope without it:
+        // systemd could not take the directory over.
+        if let Err(error) = DirBuilder::new().recursive(true).mode(0o700).create(&data) {
+            eprintln!("netscoped : dossier {} : {error}", data.display());
+        }
+        let mut options: Options = store::read(&data.join(OPTIONS));
+        // From before there were options: whoever has a history wants it.
+        if !data.join(OPTIONS).exists() {
+            options.history = data.join(HISTORY).exists();
+        }
+        let rules = store::read(&data.join(FILTERS));
+        let mut service = Self {
+            engine: engine::Engine::new(kernel::Bpf::default(), rules),
+            observer: Observer::default(),
+            options,
+            recorder: None,
+            capture: None,
+            data,
+            unsaved: false,
+        };
+        service.apply();
+        service
+    }
+
+    /// Starts and stops what the options say.
+    fn apply(&mut self) {
+        self.observer.set_permanent(self.options.history);
+        if !self.options.history {
+            self.recorder = None;
+            store::forget(&self.data.join(HISTORY));
+        } else if self.recorder.is_none() {
+            self.recorder = Some(Recorder::new(self.data.join(HISTORY), server::now()));
+        }
+        if !self.options.capture {
+            self.capture = None;
+        }
+    }
+
+    fn set(&mut self, choice: Choice, on: bool) -> Result<(), Refusal> {
+        let mut options = self.options;
+        *options.get_mut(choice) = on;
+        store::write(&self.data.join(OPTIONS), &options)
+            .map_err(|error| kernel::internal("options non enregistrées", error))?;
+        self.options = options;
+        self.apply();
+        Ok(())
+    }
+
+    fn start_capture(&mut self, card: &str) -> Result<(), Refusal> {
+        if !self.options.capture {
+            return Err(Refusal::NoCapture);
+        }
+        if self.capture.is_some() {
+            return Err(Refusal::CaptureInUse);
+        }
+        if !is_card_name(card) {
+            return Err(Refusal::UnknownCard);
+        }
+        self.capture = Some(Capture::start(card)?);
+        Ok(())
+    }
+
     fn save(&mut self) {
-        let (Some(path), Some(rules)) = (&self.list, self.engine.take_change()) else { return };
-        let result = store::write(path, &rules);
+        let Some(rules) = self.engine.take_change() else { return };
+        let path = self.data.join(FILTERS);
+        let result = store::write(&path, &rules);
         self.unsaved = result.is_err();
         if let Err(error) = result {
             eprintln!("netscoped : liste {} non enregistrée : {error}", path.display());
         }
+    }
+
+    fn command(&mut self, request: Request, now: Duration) -> Response {
+        let mut response = self.engine.answer(request, now);
+        self.save();
+        if let Response::Status(status) = &mut response {
+            status.unsaved = self.unsaved;
+            status.options = self.options;
+        }
+        response
     }
 }
 
@@ -92,7 +176,9 @@ impl server::Handler for Service {
 
     fn wake(&self) -> Option<Duration> {
         let recorder = self.recorder.as_ref().map(Recorder::wake);
-        [self.engine.trial_end(), self.observer.wake(), recorder].into_iter().flatten().min()
+        let capture = self.capture.as_ref().map(|_| server::now() + CAPTURE_PERIOD);
+        let all = [self.engine.trial_end(), self.observer.wake(), recorder, capture];
+        all.into_iter().flatten().min()
     }
 
     fn answer(&mut self, request: Request, now: Duration) -> Response {
@@ -110,15 +196,24 @@ impl server::Handler for Service {
                 }
                 Response::History(recorder.answer(&mut self.observer, now))
             }
-            request => {
-                let mut response = self.engine.answer(request, now);
-                self.save();
-                if let Response::Status(status) = &mut response {
-                    status.unsaved = self.unsaved;
-                }
-                response
-            }
+            Request::SetOption { option, on } => match self.set(option, on) {
+                Ok(()) => self.command(Request::Status {}, now),
+                Err(refusal) => Response::Refused(refusal),
+            },
+            Request::Capture { card } => match self.start_capture(&card) {
+                Ok(()) => Response::Capturing,
+                Err(refusal) => Response::Refused(refusal),
+            },
+            request => self.command(request, now),
         }
+    }
+
+    fn stream(&mut self, output: &mut Vec<u8>) -> bool {
+        self.capture.as_mut().map(|capture| capture.read(output)).is_some()
+    }
+
+    fn end_stream(&mut self) {
+        self.capture = None;
     }
 }
 
@@ -139,7 +234,7 @@ fn listen(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-fn run(options: &Options) -> Result<(), Box<dyn Error>> {
+fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
     let (stop, stopper) = UnixStream::pair()?;
     for signal in [SIGTERM, SIGINT, SIGHUP] {
         signal_hook::low_level::pipe::register(signal, stopper.try_clone()?)?;
@@ -149,16 +244,9 @@ fn run(options: &Options) -> Result<(), Box<dyn Error>> {
     privileges::drop_unneeded().map_err(|error| {
         format!("droits CAP_BPF, CAP_NET_ADMIN et CAP_PERFMON nécessaires : {error}")
     })?;
-    let rules = options.list.as_deref().map(store::read).unwrap_or_default();
     println!("netscoped : prêt, aucun filtre actif");
-    let mut service = Service {
-        engine: engine::Engine::new(kernel::Bpf::default(), rules),
-        observer: Observer::new(options.history.is_some()),
-        recorder: options.history.clone().map(|path| Recorder::new(path, server::now())),
-        list: options.list.clone(),
-        unsaved: false,
-    };
-    let result = server::serve(&listener, &stop, options.user, &mut service);
+    let mut service = Service::new(arguments.data);
+    let result = server::serve(&listener, &stop, arguments.user, &mut service);
     if let Some(recorder) = &mut service.recorder {
         recorder.finish(&mut service.observer, server::now());
     }
@@ -171,11 +259,11 @@ fn main() -> ExitCode {
         print!("{HELP}");
         return ExitCode::SUCCESS;
     }
-    let Some(options) = options() else {
+    let Some(arguments) = arguments() else {
         eprintln!("netscoped : option incorrecte ; essayez « netscoped --help »");
         return ExitCode::from(2);
     };
-    match run(&options) {
+    match run(arguments) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("netscoped : {error}");
