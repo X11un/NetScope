@@ -1,0 +1,135 @@
+#!/bin/bash
+# Tries the real filter in isolated virtual networks. Needs root.
+# It never touches the cards of the machine: every command that changes a
+# network runs in a network namespace created here, and deleted at the end.
+set -u
+cd "$(dirname "$0")/.." || exit 1
+bin=${BIN:-target/release}
+object=${OBJECT:-$(ls -t target/release/build/netscoped-*/out/filter.bpf.o 2>/dev/null | head -1)}
+[ "$(id -u)" = 0 ] || { echo "Ce test demande root."; exit 1; }
+[ -x "$bin/netscoped" ] && [ -f "$object" ] || { echo "Lancez d'abord : cargo build --release"; exit 1; }
+work=$(mktemp -d /run/netscope-test.XXXXXX) || exit 1
+chmod 755 "$work"
+user=1000
+# A copy that any user can run, even if the project is in a private directory.
+install -m 755 "$bin/netscope" "$work/netscope" || exit 1
+
+cleanup() {
+    local pid
+    for pid in "$work"/*.pid; do [ -f "$pid" ] && kill -KILL "$(cat "$pid")" 2>/dev/null; done
+    for n in 1 2 3 4; do ip netns del "nst$n-in" 2>/dev/null; ip netns del "nst$n-out" 2>/dev/null; done
+    mountpoint -q "$work/bpf" && umount "$work/bpf"
+    rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+check() { # check NAME COMMAND...
+    local name=$1; shift
+    if "$@" >/dev/null 2>&1; then echo "ok      $name"; else echo "ÉCHEC   $name"; touch "$work/failed"; fi
+}
+not() { ! "$@"; }
+refused() { # refused MESSAGE COMMAND... : it must fail, and for this reason
+    local message=$1 output; shift
+    output=$("$@" 2>&1) && return 1
+    grep -q "$message" <<<"$output"
+}
+inside() { ip netns exec "nst$n-in" "$@"; }
+outside() { ip netns exec "nst$n-out" "$@"; }
+# From the outside to the inside, from a given address.
+reaches() { outside ping -c 2 -i 0.2 -W 1 -I "$1" "$2"; }
+client() { NETSCOPE_SOCKET="$work/$n.sock" setpriv --reuid=$user --clear-groups "$work/netscope" "$@"; }
+stranger() { local user=65534; client "$@"; }
+state() { client filtre | grep -q "$1"; }
+xdp() { inside ip -d link show "$1" | grep -q "prog/xdp"; }
+
+network() { # a machine (in) and another one (out), joined by a virtual cable
+    ip netns add "nst$n-in" && ip netns add "nst$n-out" &&
+    ip -n "nst$n-in" link add card0 type veth peer name peer0 netns "nst$n-out" &&
+    ip -n "nst$n-in" addr add "10.99.$n.1/24" dev card0 &&
+    ip -n "nst$n-out" addr add "10.99.$n.2/24" dev peer0 &&
+    ip -n "nst$n-out" addr add "10.99.$n.3/24" dev peer0 &&
+    ip -n "nst$n-in" link set card0 up && ip -n "nst$n-out" link set peer0 up && return
+    # Without a network, "blocked" would be true for the wrong reason.
+    check "création du réseau virtuel $n" false
+    return 1
+}
+service() {
+    ip netns exec "nst$n-in" "$bin/netscoped" --uid $user --socket "$work/$n.sock" 2>&1 &
+    echo $! >"$work/$n.pid"
+    for _ in $(seq 50); do [ -S "$work/$n.sock" ] && return; sleep 0.05; done
+}
+
+expiry() {
+    local n=1 a=10.99.1; network || return; service
+    check "au départ, tout passe" reaches $a.2 $a.1
+    check "le service n'a que les capacités prévues" grep -q 'CapPrm:.0000008000001000' /proc/"$(cat "$work/1.pid")"/status
+    check "bloquer une adresse" client bloquer $a.2 card0
+    check "l'adresse est bloquée" not reaches $a.2 $a.1
+    check "une autre adresse passe" reaches $a.3 $a.1
+    check "les paquets sont comptés" state "[1-9][0-9]* paquets bloqués"
+    check "mode natif sur veth" state "XDP natif"
+    sleep 14
+    check "sans confirmation, tout repasse après 15 s" reaches $a.2 $a.1
+    check "l'annulation est indiquée" state "pas confirmé à temps"
+    check "plus rien dans le noyau" not xdp card0
+}
+confirmed() { # through a bridge, which has no native XDP, like eno1, and IPv6
+    local n=2 a=fd99::; network || return
+    ip -n nst2-in link add br0 type bridge && ip -n nst2-in link set card0 master br0
+    ip -n nst2-in link set br0 up; ip -n nst2-in addr add ${a}1/64 dev br0 nodad
+    ip -n nst2-out addr add ${a}2/64 dev peer0 nodad; service; sleep 1
+    check "IPv6 : au départ, tout passe" reaches ${a}2 ${a}1
+    check "IPv6 : bloquer" client bloquer ${a}2 br0
+    check "mode générique sur un pont" state "XDP générique"
+    check "confirmer" client confirmer
+    check "IPv6 : l'adresse est bloquée" not reaches ${a}2 ${a}1
+    sleep 14
+    check "confirmé, le filtre tient après 15 s" not reaches ${a}2 ${a}1
+    check "commande de secours" client secours
+    check "après le secours, tout repasse" reaches ${a}2 ${a}1
+    check "plus rien dans le noyau (pont)" not xdp br0
+}
+frozen() {
+    local n=3 a=10.99.3; network || return; service
+    check "service figé : bloquer" client bloquer $a.2 card0
+    kill -STOP "$(cat "$work/3.pid")"
+    check "service figé : l'adresse est bloquée" not reaches $a.2 $a.1
+    sleep 14
+    check "service figé : le noyau annule seul le filtre" reaches $a.2 $a.1
+    check "service figé : le secours donne la solution" refused "pkill -KILL" client secours
+    kill -CONT "$(cat "$work/3.pid")"; sleep 0.3
+    check "service réveillé : il retire le filtre" not xdp card0
+}
+refusals() {
+    local n=4 a=10.99.4 before; network || return; service
+    check "un autre utilisateur est refusé" refused "refuse les demandes" stranger bloquer $a.2 card0
+    check "carte inconnue refusée" refused "carte réseau inconnue" client bloquer $a.2 rien0
+    mkdir "$work/bpf" && mount -t bpf bpf "$work/bpf"
+    bpftool prog load "$object" "$work/bpf/other" type xdp
+    nsenter --net=/run/netns/nst4-in bpftool net attach xdp pinned "$work/bpf/other" dev card0
+    before=$(inside ip -d link show card0 | grep -o 'prog/xdp id [0-9]*')
+    check "XDP d'un autre logiciel : en place" test -n "$before"
+    check "XDP d'un autre logiciel : NetScope refuse" refused "autre programme XDP" client bloquer $a.2 card0
+    check "XDP d'un autre logiciel : intact" test "$before" = "$(inside ip -d link show card0 | grep -o 'prog/xdp id [0-9]*')"
+    nsenter --net=/run/netns/nst4-in bpftool net detach xdp dev card0
+    ip -n nst4-in link add link card0 name card0.5 type vlan id 5; ip -n nst4-out link add link peer0 name peer0.5 type vlan id 5
+    ip -n nst4-in addr add 10.98.4.1/24 dev card0.5; ip -n nst4-out addr add 10.98.4.2/24 dev peer0.5
+    ip -n nst4-in link set card0.5 up; ip -n nst4-out link set peer0.5 up
+    check "VLAN : au départ, tout passe" reaches 10.98.4.2 10.98.4.1
+    check "VLAN : bloquer" client bloquer 10.98.4.2 card0
+    check "VLAN : l'adresse est bloquée" not reaches 10.98.4.2 10.98.4.1
+    check "VLAN : secours" client secours
+    check "service tué : bloquer" client bloquer $a.2 card0
+    check "service tué : confirmer" client confirmer
+    check "service tué : l'adresse est bloquée" not reaches $a.2 $a.1
+    kill -KILL "$(cat "$work/4.pid")"; sleep 0.3
+    check "service tué : tout repasse" reaches $a.2 $a.1
+    check "service tué : plus rien dans le noyau" not xdp card0
+}
+
+# Independent networks, so at the same time.
+for scenario in expiry confirmed frozen refusals; do $scenario >"$work/$scenario.log" 2>&1 & jobs+=($!); done
+wait "${jobs[@]}"
+for scenario in expiry confirmed frozen refusals; do cat "$work/$scenario.log"; done
+if [ -e "$work/failed" ]; then echo "Au moins un essai a échoué."; exit 1; fi
+echo "Tous les essais ont réussi."
