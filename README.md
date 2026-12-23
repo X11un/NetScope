@@ -24,6 +24,8 @@ molette pour défiler ; `Maj` enfoncée pour sélectionner du texte.
 
 - Page Programmes : `b` bloque le programme choisi. « Sans programme connu » : du trafic
   passe par la carte sans qu'aucun programme ne l'explique.
+  `p` change de période : maintenant, 24 heures, 7 ou 30 jours. « nouveau » : vu pour la
+  première fois depuis moins de 24 h. `e`, deux fois, efface l'historique.
 - Page Filtres : `n` nouveau, `Entrée` garder, `espace` activer ou désactiver, `Suppr`
   supprimer, `x` tout désactiver.
 
@@ -31,6 +33,11 @@ Un filtre bloque une adresse, un réseau, un port ou un protocole, en entrée ou
 tout le réseau d'un programme. Activé, il s'annule après 15 s si on ne le garde pas.
 
 Les filtres gardés restent dans la liste, mais sont **désactivés** à chaque démarrage.
+
+Le service garde 30 jours d'historique, sur cette machine seulement : pour chaque programme, son
+fichier et ses octets par heure et par jour, jamais les adresses ni le contenu. Pour ne rien
+garder, retirez `--historique …` de `/etc/systemd/system/netscoped.service`, puis
+`sudo systemctl daemon-reload && sudo systemctl restart netscoped`.
 
 Sans installation, `./target/release/netscope` suffit pour les pages Accueil, Réseau et
 Diagnostic.

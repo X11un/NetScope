@@ -13,7 +13,8 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
 - `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
   `observer` compte par programme ; `server` tient le socket ;
-  `store` garde la liste ; `privileges` abandonne les droits.
+  `history` tient l'historique ;
+  `store` écrit les fichiers ; `privileges` abandonne les droits.
 - `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON.
 
 libbpf-rs plutôt qu'Aya : l'eBPF est écrit en C, dont libbpf est la référence, et la crate
@@ -65,8 +66,8 @@ aussi les connexions déjà ouvertes. Ce n'est pas une prison :
 
 Des programmes eBPF se placent à la sortie des fonctions réseau du noyau, appelées par le
 programme qui communique : c'est ce qui l'identifie, même si la connexion est plus ancienne que
-NetScope. Ils comptent des octets et ne lisent aucun contenu. Ils sont chargés à la première
-demande, et retirés après 10 s sans demande.
+NetScope. Ils comptent des octets et ne lisent aucun contenu. Avec l'historique, ils
+restent chargés ; sans lui, ils le sont à la première demande et retirés après 10 s sans demande.
 
 - Le total est inférieur à celui de la carte : sans les en-têtes ni les renvois.
 - Non comptés : la boucle locale, et ce que le noyau transmet lui-même (routage, machines
@@ -74,6 +75,22 @@ demande, et retirés après 10 s sans demande.
 - Un programme choisit son nom ; le fichier exécuté est affiché s'il est différent.
 - Le port affiché est le plus petit des deux, presque toujours celui du service.
 - 8192 échanges suivis et 1024 envoyés au plus. Au-delà, la liste est dite incomplète.
+
+### Historique
+
+Toutes les 10 s, le service ajoute les nouveaux octets au total de l'heure (24 gardées) et du
+jour (30 gardés, en heure UTC) de chaque programme. Un programme, c'est un nom, un fichier et
+un type d'utilisateur. Ni adresse ni contenu. `/var/lib/netscope/historique.json` est écrit
+toutes les 5 minutes et à l'arrêt : une coupure de courant perd ces 5 minutes au plus.
+
+- 512 programmes au plus ; les suivants sont additionnés à part, et la page le dit. Un
+  programme qui change sans cesse de nom ne peut donc pas chasser les autres.
+- « nouveau » : premier usage depuis moins de 24 h. Rien n'est signalé le premier jour. Une
+  mise à jour qui change le chemin du fichier donne un nouveau programme.
+- Une horloge très en avance efface ce qui paraît alors trop vieux.
+
+Coût mesuré dans une machine virtuelle, entre deux réseaux virtuels : environ 0,7 µs de plus
+par envoi TCP de 1000 octets, et une différence proche du bruit par envoi de 64 Ko.
 
 ### Un programme qui se cache
 
@@ -129,6 +146,8 @@ fausser l'essai, et la page le signale.
 
 - Tout programme de l'utilisateur autorisé peut commander le service, et voir les échanges de
   tous les utilisateurs.
+- L'historique montre à l'utilisateur autorisé l'activité réseau de tous les programmes de la
+  machine, pendant 30 jours. Le fichier n'est lisible que par le service et root.
 - `CAP_PERFMON`, nécessaire pour les programmes, permet de lire la mémoire du noyau. C'est le
   droit le plus fort du service.
 - Une adresse source se falsifie : bloquer une adresse n'authentifie personne.

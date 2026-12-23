@@ -24,6 +24,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Un nouveau filtre s'annule après 15 s sans confirmation. Le service décide, pas
   l'interface.
 - Une commande de secours retire tout d'un coup.
+- L'historique ne garde ni adresse ni contenu, 30 jours au plus, et reste effaçable.
 - Ne jamais remplacer un programme XDP ou tc d'un autre logiciel, ni toucher à `firewalld`.
 
 ## Architecture
