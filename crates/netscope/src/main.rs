@@ -6,6 +6,7 @@ mod diagnosis;
 mod filter;
 mod gap;
 mod link;
+mod names;
 mod netlink;
 mod probe;
 mod programs;

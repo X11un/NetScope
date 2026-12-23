@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use netscope_proto::{Frame, Network};
 
 use crate::decode::{Application, Summary};
+use crate::names::Names;
 
 /// Longest filter. It also bounds how deep parentheses can go.
 pub const MAX_FILTER: usize = 200;
@@ -44,6 +45,8 @@ enum Field {
     /// One bit of the TCP header.
     Flag(u8),
     DnsName,
+    /// Names of the addresses, from the option.
+    Host(End),
     /// The bytes of the frame.
     Bytes,
 }
@@ -63,7 +66,7 @@ enum Kind {
     Outgoing(bool),
 }
 
-const FIELDS: [(&str, Field); 26] = [
+const FIELDS: [(&str, Field); 29] = [
     ("ip.addr", Field::Address(End::Any)),
     ("ip.src", Field::Address(End::From)),
     ("ip.dst", Field::Address(End::To)),
@@ -89,6 +92,9 @@ const FIELDS: [(&str, Field); 26] = [
     ("tcp.flags.ack", Field::Flag(16)),
     ("tcp.flags.urg", Field::Flag(32)),
     ("dns.qry.name", Field::DnsName),
+    ("ip.host", Field::Host(End::Any)),
+    ("ip.src_host", Field::Host(End::From)),
+    ("ip.dst_host", Field::Host(End::To)),
     ("frame", Field::Bytes),
 ];
 
@@ -116,13 +122,14 @@ const KINDS: [(&str, Kind); 20] = [
 ];
 
 /// The guide: a group, a filter ready to use, and what it keeps.
-pub const GUIDE: [(&str, &str, &str); 25] = [
+pub const GUIDE: [(&str, &str, &str); 26] = [
     ("Protocole", "dns", "ou tcp udp icmp arp ipv6…"),
     ("", "tls", "chiffré ; http : en clair"),
     ("", "quic", "UDP 443, le web récent"),
     ("Adresse", "ip.addr == 192.168.1.254", "d'un côté ou de l'autre"),
     ("", "ip.src == 192.168.1.0/24", "qui envoie, tout un réseau"),
     ("", "ip.dst == 1.1.1.1", "qui reçoit"),
+    ("", "ip.host contains \"google\"", "option Noms des sites"),
     ("", "eth.addr == 02:00:00:00:00:01", "adresse de la carte"),
     ("Port", "tcp.port == 443", "ou udp.port, ou port"),
     ("", "udp.dstport == 53", "celui qui reçoit ; srcport"),
@@ -304,7 +311,7 @@ impl Parser {
         };
         let possible = match field {
             Field::Bytes => *operator == Operator::Contains,
-            Field::DnsName => {
+            Field::DnsName | Field::Host(_) => {
                 matches!(operator, Operator::Equal | Operator::Different | Operator::Contains)
             }
             Field::Address(_) | Field::Hardware(_) => {
@@ -369,7 +376,7 @@ fn example(field: Field) -> &'static str {
         Field::Port(..) => "== 443",
         Field::Length | Field::TcpLength => "> 1000",
         Field::Flag(_) => "== 1",
-        Field::DnsName => "contains \"google\"",
+        Field::DnsName | Field::Host(_) => "contains \"google\"",
         Field::Bytes => "contains \"GET\"",
     }
 }
@@ -399,7 +406,9 @@ fn value(field: Field, token: &Token) -> Result<Value, String> {
         Field::Address(_) => text.parse().ok().map(Value::Network),
         Field::Hardware(_) => hardware(text).map(Value::Hardware),
         Field::Bytes => (!text.is_empty()).then(|| Value::Text(text.clone())),
-        Field::DnsName => (!text.is_empty()).then(|| Value::Text(text.to_lowercase())),
+        Field::DnsName | Field::Host(_) => {
+            (!text.is_empty()).then(|| Value::Text(text.to_lowercase()))
+        }
         Field::Flag(_) => match text.to_ascii_lowercase().as_str() {
             "1" | "true" => Some(Value::Range(1, 1)),
             "0" | "false" => Some(Value::Range(0, 0)),
@@ -413,7 +422,7 @@ fn value(field: Field, token: &Token) -> Result<Value, String> {
         Field::Hardware(_) => "une adresse de carte",
         Field::Port(..) => "un port",
         Field::Flag(_) => "0 ou 1",
-        Field::DnsName | Field::Bytes => "un texte",
+        Field::DnsName | Field::Host(_) | Field::Bytes => "un texte",
         Field::Length | Field::TcpLength => "un nombre",
     };
     found.ok_or_else(|| format!("{} n'est pas {what}", told(token)))
@@ -482,6 +491,7 @@ fn compare(
     values: &[Value],
     frame: &Frame,
     told: &Summary,
+    names: &Names,
 ) -> bool {
     let facts = &told.facts;
     let numbers = |seen: &[u32]| {
@@ -536,6 +546,10 @@ fn compare(
             numbers(flag.as_slice())
         }
         Field::DnsName => text(facts.question.as_slice()),
+        Field::Host(end) => {
+            let ends = facts.addresses.map(|ends| end.of(ends)).unwrap_or_default();
+            text(&ends.into_iter().flat_map(|end| names.all(end)).cloned().collect::<Vec<_>>())
+        }
         Field::Bytes => values.iter().any(|value| {
             let Value::Text(text) = value else { return false };
             frame.bytes.windows(text.len()).any(|bytes| bytes == text.as_bytes())
@@ -563,26 +577,44 @@ fn is(kind: Kind, frame: &Frame, told: &Summary) -> bool {
 }
 
 impl Node {
-    fn accepts(&self, frame: &Frame, told: &Summary) -> bool {
+    fn accepts(&self, frame: &Frame, told: &Summary, names: &Names) -> bool {
         match self {
-            Self::All(nodes) => nodes.iter().all(|node| node.accepts(frame, told)),
-            Self::One(nodes) => nodes.iter().any(|node| node.accepts(frame, told)),
-            Self::Not(node) => !node.accepts(frame, told),
+            Self::All(nodes) => nodes.iter().all(|node| node.accepts(frame, told, names)),
+            Self::One(nodes) => nodes.iter().any(|node| node.accepts(frame, told, names)),
+            Self::Not(node) => !node.accepts(frame, told, names),
             Self::Kind(kind) => is(*kind, frame, told),
             Self::Compare(field, operator, values) => {
-                compare(*field, *operator, values, frame, told)
+                compare(*field, *operator, values, frame, told, names)
             }
             Self::Row(text) => {
                 let row = format!("{} {} {} {}", told.protocol, told.from, told.to, told.info);
+                let mut named =
+                    told.facts.addresses.iter().flatten().flat_map(|end| names.all(*end));
                 row.to_lowercase().contains(text.as_str())
+                    || named.any(|name| name.contains(text.as_str()))
             }
+        }
+    }
+
+    fn uses_names(&self) -> bool {
+        match self {
+            Self::All(nodes) | Self::One(nodes) => nodes.iter().any(Self::uses_names),
+            Self::Not(node) => node.uses_names(),
+            Self::Compare(field, ..) => matches!(field, Field::Host(_)),
+            Self::Row(_) => true,
+            Self::Kind(_) => false,
         }
     }
 }
 
 impl Filter {
-    pub fn accepts(&self, frame: &Frame, told: &Summary) -> bool {
-        self.root.accepts(frame, told)
+    pub fn accepts(&self, frame: &Frame, told: &Summary, names: &Names) -> bool {
+        self.root.accepts(frame, told, names)
+    }
+
+    /// Then a new name can change what it accepts.
+    pub fn uses_names(&self) -> bool {
+        self.root.uses_names()
     }
 }
 
@@ -594,7 +626,8 @@ mod tests {
 
     fn accepts(text: &str, frame: &Frame) -> bool {
         let filter = parse(text).unwrap_or_else(|why| panic!("{text}: {why}")).unwrap();
-        filter.accepts(frame, &summary(frame))
+        let names = crate::names::tests::with("10.0.0.2", &["www.a.fr", "b.fr"]);
+        filter.accepts(frame, &summary(frame), &names)
     }
 
     /// From 10.0.0.1:49152 to 10.0.0.2:443.
@@ -639,6 +672,9 @@ mod tests {
             ("tcp or udp and udp", true),
             ("(tcp or udp) and udp", false),
             ("NOT ARP AND TCP", true),
+            ("ip.host == b.fr and ip.dst_host contains A.FR", true),
+            ("ip.src_host contains fr or ip.host != b.fr", false),
+            ("\"www.a\"", true),
         ] {
             assert_eq!(accepts(text, &hello), expected, "{text}");
         }

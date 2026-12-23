@@ -21,6 +21,9 @@ pub const MAX_LINE: usize = 4096;
 pub const MAX_ANSWER: usize = 4 * 1024 * 1024;
 /// Most flows in an answer; the most recent ones are kept.
 pub const MAX_FLOWS: usize = 1024;
+/// Most addresses with a name, and most names for each.
+pub const MAX_NAMED: usize = 2048;
+pub const MAX_NAMES: usize = 3;
 /// Users under this number belong to the system on Fedora.
 pub const FIRST_HUMAN: u32 = 1000;
 /// Most filters, on or off.
@@ -59,6 +62,10 @@ pub enum Request {
     History {},
     /// Erases it, from the disk too.
     ForgetHistory {},
+    /// Names of the addresses, if they changed since this revision.
+    Names {
+        known: u64,
+    },
     /// Turns an option on or off. Off, the history is also erased.
     SetOption {
         option: Choice,
@@ -78,6 +85,8 @@ pub struct Options {
     pub history: bool,
     /// Whether frames can be captured, with their content.
     pub capture: bool,
+    /// Names of sites, read in what passes.
+    pub names: bool,
     /// Whether the interface asks Cloudflare for the public address.
     pub public_address: bool,
 }
@@ -87,6 +96,7 @@ pub struct Options {
 pub enum Choice {
     History,
     Capture,
+    Names,
     PublicAddress,
 }
 
@@ -95,6 +105,7 @@ impl Options {
         match choice {
             Choice::History => &mut self.history,
             Choice::Capture => &mut self.capture,
+            Choice::Names => &mut self.names,
             Choice::PublicAddress => &mut self.public_address,
         }
     }
@@ -110,6 +121,7 @@ pub enum Response {
     Status(Status),
     Programs(Programs),
     History(History),
+    Names(Names),
     /// Frames follow.
     Capturing,
     Refused(Refusal),
@@ -207,6 +219,22 @@ pub struct Flow {
     pub sent: u64,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Names {
+    /// Changes with the list.
+    pub revision: u64,
+    /// None if the client has it already.
+    pub list: Option<Vec<Named>>,
+}
+
+/// What an address was called lately, the last name first. Said by the network:
+/// an indication, not a proof.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Named {
+    pub address: IpAddr,
+    pub names: Vec<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
@@ -242,6 +270,7 @@ pub enum Refusal {
     /// This option is off.
     NoHistory,
     NoCapture,
+    NoNames,
     /// Only one at a time.
     CaptureInUse,
     /// Details are in the journal of the service.

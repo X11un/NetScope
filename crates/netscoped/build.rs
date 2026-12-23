@@ -7,7 +7,7 @@ fn main() {
     let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("set by cargo"));
     let include = std::env::var_os("DEP_BPF_INCLUDE").expect("set by libbpf-sys");
     println!("cargo::rerun-if-changed=bpf/process.bpf.h");
-    for name in ["traffic", "programs", "deny", "capture"] {
+    for name in ["traffic", "programs", "deny", "capture", "names"] {
         let source = format!("bpf/{name}.bpf.c");
         println!("cargo::rerun-if-changed={source}");
         let status = Command::new("clang")

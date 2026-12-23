@@ -6,6 +6,7 @@ mod deny;
 mod engine;
 mod history;
 mod kernel;
+mod names;
 mod observer;
 mod privileges;
 mod server;
@@ -24,6 +25,7 @@ use std::time::Duration;
 
 use capture::Capture;
 use history::Recorder;
+use names::Watcher;
 use netscope_proto::{Choice, Options, Refusal, Request, Response, SOCKET, is_card_name};
 use observer::Observer;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -74,6 +76,7 @@ struct Service {
     options: Options,
     recorder: Option<Recorder>,
     capture: Option<Capture>,
+    names: Option<Watcher>,
     /// The directory of the files.
     data: PathBuf,
     /// The last writing of the list failed.
@@ -99,15 +102,17 @@ impl Service {
             options,
             recorder: None,
             capture: None,
+            names: None,
             data,
             unsaved: false,
         };
-        service.apply();
+        // Without them, the rest still works; the journal says why.
+        _ = service.apply();
         service
     }
 
     /// Starts and stops what the options say.
-    fn apply(&mut self) {
+    fn apply(&mut self) -> Result<(), Refusal> {
         self.observer.set_permanent(self.options.history);
         if !self.options.history {
             self.recorder = None;
@@ -118,6 +123,12 @@ impl Service {
         if !self.options.capture {
             self.capture = None;
         }
+        if !self.options.names {
+            self.names = None;
+        } else if self.names.is_none() {
+            self.names = Some(Watcher::start(server::now())?);
+        }
+        Ok(())
     }
 
     fn set(&mut self, choice: Choice, on: bool) -> Result<(), Refusal> {
@@ -126,8 +137,11 @@ impl Service {
         store::write(&self.data.join(OPTIONS), &options)
             .map_err(|error| kernel::internal("options non enregistrées", error))?;
         self.options = options;
-        self.apply();
-        Ok(())
+        self.apply().inspect_err(|_| {
+            // Not shown as on while it does nothing.
+            *self.options.get_mut(choice) = false;
+            _ = store::write(&self.data.join(OPTIONS), &self.options);
+        })
     }
 
     fn start_capture(&mut self, card: &str) -> Result<(), Refusal> {
@@ -172,12 +186,16 @@ impl server::Handler for Service {
         if let Some(recorder) = &mut self.recorder {
             recorder.refresh(&mut self.observer, now);
         }
+        if let Some(names) = &mut self.names {
+            names.refresh(now);
+        }
     }
 
     fn wake(&self) -> Option<Duration> {
         let recorder = self.recorder.as_ref().map(Recorder::wake);
         let capture = self.capture.as_ref().map(|_| server::now() + CAPTURE_PERIOD);
-        let all = [self.engine.trial_end(), self.observer.wake(), recorder, capture];
+        let names = self.names.as_ref().map(Watcher::wake);
+        let all = [self.engine.trial_end(), self.observer.wake(), recorder, capture, names];
         all.into_iter().flatten().min()
     }
 
@@ -196,6 +214,12 @@ impl server::Handler for Service {
                 }
                 Response::History(recorder.answer(&mut self.observer, now))
             }
+            Request::Names { known } => match &self.names {
+                Some(names) => Response::Names(names.answer(known)),
+                // It could not start with the service.
+                None if self.options.names => Response::Refused(Refusal::Internal),
+                None => Response::Refused(Refusal::NoNames),
+            },
             Request::SetOption { option, on } => match self.set(option, on) {
                 Ok(()) => self.command(Request::Status {}, now),
                 Err(refusal) => Response::Refused(refusal),

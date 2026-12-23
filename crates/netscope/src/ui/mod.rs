@@ -29,6 +29,7 @@ use ratatui::widgets::Clear;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
+use crate::names::Names;
 use crate::service::{Answer, Worker};
 use crate::text::Unit;
 use crate::traffic::Traffic;
@@ -40,6 +41,7 @@ const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
 const MAX_WAIT: Duration = Duration::from_millis(250);
 
+/// The same, during a capture.
 const CAPTURE_WAIT: Duration = Duration::from_millis(50);
 
 const NOTICE_TIME: Duration = Duration::from_secs(4);
@@ -78,6 +80,7 @@ struct App {
     diagnostic: diagnostic::View,
     frames: frames::View,
     options: options::View,
+    names: Names,
     /// To send to the service.
     request: Option<Request>,
     /// Why the last key did nothing.
@@ -103,6 +106,7 @@ impl App {
             diagnostic: diagnostic::View::default(),
             frames: frames::View::default(),
             options: options::View::default(),
+            names: Names::default(),
             request: None,
             notice: None,
             erasing: None,
@@ -138,7 +142,7 @@ impl App {
         [
             self.network.work(page == Page::Network, public),
             self.diagnostic.work(page == Page::Diagnostic),
-            self.frames.work(),
+            self.frames.work(&self.names),
         ]
         .contains(&true)
     }
@@ -157,6 +161,10 @@ impl App {
 
     /// After an answer of the service.
     fn follow_options(&mut self) {
+        // While the service does not answer, they are still right.
+        if self.filters.options().is_some_and(|options| !options.names) {
+            self.names = Names::default();
+        }
         if self.filters.options().is_some_and(|options| !options.capture) {
             self.frames.close();
             if self.page >= self.pages().len() {
@@ -336,11 +344,13 @@ impl App {
                 },
                 &mut clicks,
             ),
-            Page::Programs => self.programs.draw(frame, body, self.unit, &mut clicks),
+            Page::Programs => self.programs.draw(frame, body, self.unit, &self.names, &mut clicks),
             Page::Filters => self.filters.draw(frame, body, &mut clicks),
             Page::Network => self.network.draw(frame, body),
             Page::Diagnostic => self.diagnostic.draw(frame, body, self.filters.any_active()),
-            Page::Frames => self.frames.draw(frame, body, self.card_name(), &mut clicks),
+            Page::Frames => {
+                self.frames.draw(frame, body, self.card_name(), &self.names, &mut clicks);
+            }
         }
         frame.render_widget(self.footer(footer.width), footer);
         if self.options.shown {
@@ -450,7 +460,7 @@ impl App {
 fn draw_help(frame: &mut Frame, area: Rect) {
     const HELP: [(&str, &str); 17] = [
         ("1 à 6, ←→", "changer de page"),
-        ("o", "options : historique, trames, IP publique"),
+        ("o", "options : historique, trames, noms, IP publique"),
         ("↑↓", "choisir une ligne, ou défiler"),
         ("u", "débits en octets ou en bits"),
         ("b", "bloquer un programme"),
@@ -556,6 +566,9 @@ pub fn run() -> io::Result<()> {
                     app.follow_options();
                 }
                 Answer::Programs(result, cards) => app.programs.receive(result, cards),
+                Answer::Names(names) => {
+                    app.names.update(names.revision, names.list.unwrap_or_default());
+                }
                 Answer::History(result) => app.programs.receive_history(result),
             }
             changed = true;

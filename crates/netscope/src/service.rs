@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use netscope_proto::{
-    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Programs, Refusal, Request,
+    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Names, Programs, Refusal, Request,
     Response, Rule, SOCKET, State, Status,
 };
 
@@ -57,6 +57,9 @@ impl fmt::Display for Failure {
                 }
                 Refusal::NoHistory => "l'historique est désactivé : touche o pour l'activer",
                 Refusal::NoCapture => "la capture est désactivée : touche o pour l'activer",
+                Refusal::NoNames => {
+                    "les noms des sites sont désactivés : touche o pour les activer"
+                }
                 Refusal::CaptureInUse => "une autre capture est déjà en cours",
                 Refusal::Internal => "le service a échoué ; son journal dit pourquoi",
             },
@@ -84,6 +87,14 @@ pub fn ask_programs() -> Result<Programs, Failure> {
 fn ask_history(request: &Request) -> Result<History, Failure> {
     match exchange(request)? {
         Response::History(history) => Ok(history),
+        Response::Refused(refusal) => Err(Failure::Refused(refusal)),
+        _ => Err(Failure::Refused(Refusal::BadRequest)),
+    }
+}
+
+fn ask_names(known: u64) -> Result<Names, Failure> {
+    match exchange(&Request::Names { known })? {
+        Response::Names(names) => Ok(names),
         Response::Refused(refusal) => Err(Failure::Refused(refusal)),
         _ => Err(Failure::Refused(Refusal::BadRequest)),
     }
@@ -126,6 +137,8 @@ pub enum Answer {
     /// would look like hidden traffic.
     Programs(Result<Programs, Failure>, Option<[u64; 2]>),
     History(Result<History, Failure>),
+    /// Only when they changed.
+    Names(Names),
 }
 
 /// Asks from its own thread, so that a slow service never freezes the screen.
@@ -141,6 +154,8 @@ impl Worker {
         thread::Builder::new().name("service".into()).spawn(move || {
             let mut programs_at = Instant::now();
             let mut history_at = programs_at;
+            let mut names_wanted = false;
+            let mut names_known = 0;
             loop {
                 let (asked, request) = match wanted.recv_timeout(PERIOD) {
                     Ok(request) => (true, request),
@@ -152,11 +167,27 @@ impl Worker {
                 } else {
                     Answer::Filter { asked, result: ask(&request) }
                 };
+                if let Answer::Filter { result: Ok(status), .. } = &answer {
+                    names_wanted = status.options.names;
+                }
                 if answered.send(answer).is_err() {
                     return;
                 }
                 if Instant::now() >= programs_at {
                     programs_at = Instant::now() + PROGRAMS_PERIOD;
+                    // Before the programs, whose addresses they name.
+                    if names_wanted
+                        && let Ok(names) = ask_names(names_known)
+                        && names.list.is_some()
+                    {
+                        names_known = names.revision;
+                        if answered.send(Answer::Names(names)).is_err() {
+                            return;
+                        }
+                    } else if !names_wanted {
+                        // The screen forgets them too: all are to be told again.
+                        names_known = 0;
+                    }
                     let programs = ask_programs();
                     if answered.send(Answer::Programs(programs, link::total())).is_err() {
                         return;

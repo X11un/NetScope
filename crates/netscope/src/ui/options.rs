@@ -13,7 +13,7 @@ use super::theme::{
     Clicks, DIM, GOOD, SELECTED, STRONG, Target, WARNING, marker, text_panel, wrapped_height,
 };
 
-const CHOICES: [(Choice, &str, &[&str]); 3] = [
+const CHOICES: [(Choice, &str, &[&str]); 4] = [
     (
         Choice::History,
         "Historique des programmes",
@@ -28,6 +28,14 @@ const CHOICES: [(Choice, &str, &[&str]); 3] = [
         &[
             "Une page de plus : voir chaque trame, enregistrer pour Wireshark.",
             "Montre ce qui n'est pas chiffré, de tous les utilisateurs.",
+        ],
+    ),
+    (
+        Choice::Names,
+        "Noms des sites",
+        &[
+            "À côté des adresses. Lus dans ce qui passe, sans rien demander.",
+            "Gardés en mémoire seulement, jamais sur le disque.",
         ],
     ),
     (

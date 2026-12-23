@@ -18,8 +18,9 @@ use super::theme::{
     row, split, title,
 };
 use crate::capture::{Capture, save_later};
-use crate::decode::{dump, summary};
+use crate::decode::{Summary, dump, summary};
 use crate::filter::{self, Filter, GUIDE, MAX_FILTER};
+use crate::names::Names;
 use crate::text::{shorten, size};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(8);
@@ -40,6 +41,8 @@ pub struct View {
     accepted: VecDeque<u64>,
     /// The next frame to try.
     next: u64,
+    /// Of the names, when frames were accepted.
+    revision: u64,
     saving: Option<Receiver<String>>,
     message: Option<(Instant, String)>,
 }
@@ -59,9 +62,16 @@ impl View {
     }
 
     /// Takes what came. Returns whether something changed.
-    pub fn work(&mut self) -> bool {
+    pub fn work(&mut self, names: &Names) -> bool {
         let changed = self.capture.poll();
-        self.accept_new();
+        if self.revision != names.revision {
+            self.revision = names.revision;
+            if self.filter.as_ref().is_some_and(Filter::uses_names) {
+                self.accepted.clear();
+                self.next = 0;
+            }
+        }
+        self.accept_new(names);
         let saved = match self.saving.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => return changed,
             Some(Ok(text)) => text,
@@ -72,14 +82,14 @@ impl View {
         true
     }
 
-    fn accept_new(&mut self) {
+    fn accept_new(&mut self, names: &Names) {
         while self.accepted.front().is_some_and(|&number| number < self.capture.first) {
             self.accepted.pop_front();
         }
         let Some(filter) = &self.filter else { return };
         for number in self.next.max(self.capture.first)..self.capture.end() {
             let frame = self.capture.get(number);
-            let accepts = frame.is_some_and(|frame| filter.accepts(frame, &summary(frame)));
+            let accepts = frame.is_some_and(|frame| filter.accepts(frame, &summary(frame), names));
             if accepts {
                 self.accepted.push_back(number);
             }
@@ -87,11 +97,11 @@ impl View {
         self.next = self.capture.end();
     }
 
+    /// The next `work()` looks at the frames again.
     fn set_filter(&mut self, filter: Option<Filter>) {
         self.filter = filter;
         self.accepted.clear();
         self.next = 0;
-        self.accept_new();
     }
 
     /// Of the frames that the filter accepts.
@@ -292,7 +302,14 @@ impl View {
         notes
     }
 
-    pub fn draw(&self, target: &mut Frame, area: Rect, card: Option<&str>, clicks: &mut Clicks) {
+    pub fn draw(
+        &self,
+        target: &mut Frame,
+        area: Rect,
+        card: Option<&str>,
+        names: &Names,
+        clicks: &mut Clicks,
+    ) {
         let count = self.count();
         let selected = self.position();
         let (top, side) = if count > 0 { split(area, area.height, 11) } else { (area, None) };
@@ -328,12 +345,12 @@ impl View {
         let origin = self.capture.origin;
         let line = |i: usize| {
             self.at(i).map_or_else(Line::default, |(_, frame)| {
-                frame_line(frame, origin, i == selected, rows.width.into())
+                frame_line(frame, origin, i == selected, rows.width.into(), names)
             })
         };
         list(target, rows, (count, selected, "trame"), line, Target::Row, clicks);
         if let (Some(side), Some((number, frame))) = (side, self.at(selected)) {
-            draw_details(target, side, number, frame);
+            draw_details(target, side, number, frame, names);
         }
         self.draw_guide(target, area, clicks);
     }
@@ -407,12 +424,31 @@ fn moment(frame: &Captured, origin: u64) -> String {
     format!("{},{:03}", milliseconds / 1000, milliseconds % 1000)
 }
 
-fn frame_line(frame: &Captured, origin: u64, selected: bool, width: usize) -> Line<'static> {
+/// The name of the sender (0) or of the receiver (1), with its port.
+fn named(told: &Summary, end: usize, names: &Names) -> Option<String> {
+    // The two ends of ARP are cards.
+    let address = told.facts.addresses.filter(|_| told.facts.is_ip)?[end];
+    let name = names.label(address)?;
+    Some(match told.facts.ports {
+        Some(ports) => format!("{name}:{}", ports[end]),
+        None => name,
+    })
+}
+
+fn frame_line(
+    frame: &Captured,
+    origin: u64,
+    selected: bool,
+    width: usize,
+    names: &Names,
+) -> Line<'static> {
     const INFO: usize = 26;
     let told = summary(frame);
     let way = if frame.outgoing { &SENT } else { &RECEIVED };
     // The other machine: the arrow tells the rest.
-    let other = if frame.outgoing { told.to } else { told.from };
+    let name = named(&told, frame.outgoing.into(), names);
+    let address = if frame.outgoing { &told.to } else { &told.from };
+    let other = name.as_ref().unwrap_or(address);
     let left = vec![
         marker(selected),
         Span::styled(format!("{:>8} ", moment(frame, origin)), DIM),
@@ -430,10 +466,10 @@ fn frame_line(frame: &Captured, origin: u64, selected: bool, width: usize) -> Li
         let text = shorten(&format!("{other}  {}", told.info), room);
         return row([left, vec![Span::raw(text)]].concat(), right, width, selected);
     }
-    row([left, vec![Span::raw(shorten(&other, room))]].concat(), right, width, selected)
+    row([left, vec![Span::raw(shorten(other, room))]].concat(), right, width, selected)
 }
 
-fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured) {
+fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured, names: &Names) {
     let told = summary(frame);
     let corner = Line::styled(format!("n° {}", number + 1), DIM);
     let inside = panel(target, area, title("Contenu"), corner);
@@ -455,8 +491,14 @@ fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured) {
         fact("Vers", &told.to),
         fact(told.protocol, &told.info),
         fact("Taille", &bytes),
-        Line::default(),
     ];
+    // All of them: several sites can share an address.
+    let ends = told.facts.addresses.iter().flatten();
+    let sites: Vec<_> = ends.flat_map(|end| names.all(*end)).map(String::as_str).collect();
+    if !sites.is_empty() {
+        lines.insert(2, fact("Site", &sites.join(", ")));
+    }
+    lines.push(Line::default());
     let room = usize::from(inside.height).saturating_sub(lines.len());
     let size = if width >= 8 + 4 * 16 { 16 } else { 8 };
     let whole = captured.div_ceil(size);
@@ -502,12 +544,27 @@ pub mod tests {
         "DNS".chars().for_each(|letter| _ = view.handle(KeyCode::Char(letter), None));
         assert_eq!(view.count(), 30);
         view.handle(KeyCode::Enter, None);
+        view.work(&Names::default());
         // Number 1 is not accepted: number 3 is the next one.
         assert_eq!((view.count(), view.at(view.position()).unwrap().0), (10, 3));
         view.handle(KeyCode::End, None);
         assert_eq!(view.at(view.position()).unwrap().0, 27);
         view.handle(KeyCode::Esc, None);
         assert_eq!(view.count(), 30);
+    }
+
+    #[test]
+    fn a_name_learned_late_changes_what_is_accepted() {
+        let mut view = with(30);
+        view.set_filter(filter::parse("ip.host == a.fr").unwrap());
+        view.work(&Names::default());
+        assert_eq!(view.count(), 0);
+        let names = crate::names::tests::with("10.0.0.2", &["a.fr"]);
+        view.work(&names);
+        assert_eq!(view.count(), 30);
+        let line = |i| frame_line(view.at(i).unwrap().1, 0, false, 100, &names).to_string();
+        // Number 0 goes to it, number 3 comes from the other end.
+        assert!(line(0).contains("a.fr:53") && line(3).contains("10.0.0.1:51200"));
     }
 
     #[test]
@@ -529,6 +586,7 @@ pub mod tests {
         assert_eq!((typed(&view).len(), view.count()), (24, 30));
         " == 53".chars().for_each(|letter| press(&mut view, KeyCode::Char(letter)));
         press(&mut view, KeyCode::Enter);
+        view.work(&Names::default());
         assert_eq!((view.is_typing(), view.count()), (false, 0));
     }
 }

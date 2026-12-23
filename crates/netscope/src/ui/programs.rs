@@ -14,6 +14,7 @@ use super::theme::{
     sparkline, split, title,
 };
 use crate::gap::Gap;
+use crate::names::Names;
 use crate::programs::{Activity, Exchange, Identity, Program};
 use crate::service::Failure;
 use crate::text::{Unit, escape, shorten, size};
@@ -212,7 +213,14 @@ impl View {
         target.render_widget(Paragraph::new(below), notes);
     }
 
-    pub fn draw(&self, target: &mut Frame, area: Rect, unit: Unit, clicks: &mut Clicks) {
+    pub fn draw(
+        &self,
+        target: &mut Frame,
+        area: Rect,
+        unit: Unit,
+        names: &Names,
+        clicks: &mut Clicks,
+    ) {
         let [periods, area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         self.draw_periods(target, periods, clicks);
@@ -231,7 +239,7 @@ impl View {
         let (top, side) = split(area, wanted, 9);
         self.draw_list(target, top, "Programmes", unit, Some(selected), clicks);
         if let Some(side) = side {
-            draw_details(target, side, program, unit);
+            draw_details(target, side, program, unit, names);
         }
     }
 }
@@ -285,7 +293,7 @@ fn program_line(
     row(left, right, width, selected)
 }
 
-fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit) {
+fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit, names: &Names) {
     let name = shorten(&program.identity.label(), usize::from(area.width) / 2);
     let corner = match program.processes.as_slice() {
         [only] => format!("processus {only}"),
@@ -312,13 +320,13 @@ fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit) {
     ];
     let [top, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(inside);
     target.render_widget(Paragraph::new(facts), top);
-    let line = |i: usize| peer_line(&program.peers[i], width, unit);
+    let line = |i: usize| peer_line(&program.peers[i], width, unit, names);
     let what = (program.peers.len(), 0, "adresse");
     // The addresses cannot be selected.
     list(target, rest, what, line, Target::Row, &mut Clicks::new());
 }
 
-fn peer_line(exchange: &Exchange, width: usize, unit: Unit) -> Line<'static> {
+fn peer_line(exchange: &Exchange, width: usize, unit: Unit, names: &Names) -> Line<'static> {
     let peer = &exchange.peer;
     let protocol = match peer.protocol {
         Protocol::Tcp => "tcp",
@@ -344,7 +352,16 @@ fn peer_line(exchange: &Exchange, width: usize, unit: Unit) -> Line<'static> {
     let volume = &exchange.volume;
     let rates = amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit, width);
     let room = room(width, &rates).saturating_sub(port.len());
-    let left = vec![Span::raw(shorten(&address, room)), Span::styled(port, DIM)];
+    let mut left = match names.label(peer.address) {
+        // The name first: it is what one looks for.
+        Some(name) => {
+            let left = room.saturating_sub(name.chars().count() + 2);
+            let address = if address.len() <= left { format!("  {address}") } else { "".into() };
+            vec![Span::raw(shorten(&name, room)), Span::styled(address, DIM)]
+        }
+        None => vec![Span::raw(shorten(&address, room))],
+    };
+    left.push(Span::styled(port, DIM));
     row(left, rates, width, false)
 }
 
@@ -385,6 +402,18 @@ pub mod tests {
             view.receive(Err(Failure::Absent), None);
             assert!(view.gap.unexplained().is_none());
         }
+    }
+
+    #[test]
+    fn a_name_comes_before_its_address_if_there_is_room() {
+        let mut view = with(1);
+        let mut peer = view.activity.programs[0].peers.remove(0);
+        peer.peer.address = "10.0.0.2".parse().unwrap();
+        let names = crate::names::tests::with("10.0.0.2", &["www.example.org"]);
+        let line = |width| peer_line(&peer, width, Unit::Bytes, &names).to_string();
+        assert!(line(80).starts_with("www.example.org  10.0.0.2 tcp"), "{}", line(80));
+        assert!(line(54).starts_with("www.example.org tcp"), "{}", line(54));
+        assert!(line(40).starts_with("www"), "{}", line(40));
     }
 
     #[test]
