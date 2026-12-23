@@ -4,15 +4,13 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use netscope_proto::{Flow, Programs, Protocol};
-use serde::Serialize;
 
 use crate::text::escape;
 
 /// Users under this number belong to the system on Fedora.
 const FIRST_HUMAN: u32 = 1000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Owner {
     User,
     System,
@@ -21,7 +19,7 @@ pub enum Owner {
 }
 
 /// Processes with the same name, file and owner are one program.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Identity {
     /// Both are already escaped.
     pub name: String,
@@ -54,7 +52,7 @@ impl Identity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Volume {
     /// None until two readings can be compared.
     pub received_bytes_per_second: Option<f64>,
@@ -85,7 +83,7 @@ impl Volume {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Peer {
     pub address: IpAddr,
     pub port: u16,
@@ -94,24 +92,19 @@ pub struct Peer {
     pub served: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Exchange {
-    #[serde(flatten)]
     pub peer: Peer,
-    #[serde(flatten)]
     pub volume: Volume,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub struct Program {
-    #[serde(flatten)]
     pub identity: Identity,
     pub processes: Vec<u32>,
-    #[serde(flatten)]
     pub volume: Volume,
     pub peers: Vec<Exchange>,
     /// Recent rate, to sort without lines that jump at each second.
-    #[serde(skip)]
     score: f64,
 }
 

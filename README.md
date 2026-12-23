@@ -10,11 +10,7 @@ cargo build --release
 | Commande | Effet |
 |---|---|
 | `netscope` | écran interactif |
-| `netscope debit [--json]` | débit de chaque carte, mesuré pendant une seconde |
-| `netscope programmes [--json]` | qui utilise le réseau, mesuré pendant une seconde |
-| `netscope filtre [--json]` | état du filtre |
 | `netscope bloquer ADRESSE CARTE` | ne plus recevoir de cette adresse, à l'essai 15 s |
-| `netscope confirmer` | garder le filtre à l'essai |
 | `netscope secours` | **retirer tous les filtres** |
 
 Si le service ne répond plus : `sudo pkill -KILL -x netscoped` retire aussi tous les filtres.

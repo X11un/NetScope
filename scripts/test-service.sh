@@ -39,7 +39,14 @@ outside() { ip netns exec "nst$n-out" "$@"; }
 reaches() { outside ping -c 2 -i 0.2 -W 1 -I "$1" "$2"; }
 client() { NETSCOPE_SOCKET="$work/$n.sock" setpriv --reuid=$user --clear-groups "$work/netscope" "$@"; }
 stranger() { local user=65534; client "$@"; }
-state() { client filtre | grep -q "$1"; }
+# Sends one raw request, as the interface does.
+ask() { printf '%s\n' "$1" | setpriv --reuid=$user --clear-groups ncat -U "$work/$n.sock"; }
+state() { ask '{"request":"status"}' | grep -q "$1"; }
+confirm() {
+    local id; id=$(ask '{"request":"status"}' | grep -o '"id":[0-9]*')
+    ask "{\"request\":\"confirm\",$id}" | grep -q '"state":"confirmed"'
+}
+programs_list() { ask '{"request":"programs"}' | grep '^{"programs"'; }
 xdp() { inside ip -d link show "$1" | grep -q "prog/xdp"; }
 
 network() { # a machine (in) and another one (out), joined by a virtual cable
@@ -66,11 +73,11 @@ expiry() {
     check "bloquer une adresse" client bloquer $a.2 card0
     check "l'adresse est bloquée" not reaches $a.2 $a.1
     check "une autre adresse passe" reaches $a.3 $a.1
-    check "les paquets sont comptés" state "[1-9][0-9]* paquets bloqués"
-    check "mode natif sur veth" state "XDP natif"
+    check "les paquets sont comptés" state '"blocked_packets":[1-9]'
+    check "mode natif sur veth" state '"mode":"native"'
     sleep 14
     check "sans confirmation, tout repasse après 15 s" reaches $a.2 $a.1
-    check "l'annulation est indiquée" state "pas confirmé à temps"
+    check "l'annulation est indiquée" state not_confirmed
     check "plus rien dans le noyau" not xdp card0
 }
 confirmed() { # through a bridge, which has no native XDP, like eno1, and IPv6
@@ -80,8 +87,8 @@ confirmed() { # through a bridge, which has no native XDP, like eno1, and IPv6
     ip -n nst2-out addr add ${a}2/64 dev peer0 nodad; service; sleep 1
     check "IPv6 : au départ, tout passe" reaches ${a}2 ${a}1
     check "IPv6 : bloquer" client bloquer ${a}2 br0
-    check "mode générique sur un pont" state "XDP générique"
-    check "confirmer" client confirmer
+    check "mode générique sur un pont" state '"mode":"generic"'
+    check "confirmer" confirm
     check "IPv6 : l'adresse est bloquée" not reaches ${a}2 ${a}1
     sleep 14
     check "confirmé, le filtre tient après 15 s" not reaches ${a}2 ${a}1
@@ -120,7 +127,7 @@ refusals() {
     check "VLAN : l'adresse est bloquée" not reaches 10.98.4.2 10.98.4.1
     check "VLAN : secours" client secours
     check "service tué : bloquer" client bloquer $a.2 card0
-    check "service tué : confirmer" client confirmer
+    check "service tué : confirmer" confirm
     check "service tué : l'adresse est bloquée" not reaches $a.2 $a.1
     kill -KILL "$(cat "$work/4.pid")"; sleep 0.3
     check "service tué : tout repasse" reaches $a.2 $a.1
@@ -129,8 +136,8 @@ refusals() {
 
 # listed PORT SERVED RECEIVED SENT: this exact exchange is in the last list.
 listed() {
-    grep -A7 "\"port\": $1," "$work/programs.json" | tr -d ' \n' |
-        grep -q "\"served\":$2,[^}]*\"received_bytes\":$3,\"sent_bytes\":$4}"
+    grep -q "\"port\":$1,\"protocol\":\"[a-z]*\",\"served\":$2,\"received\":$3,\"sent\":$4}" \
+        "$work/programs.json"
 }
 send_udp() { # send_udp ADDRESS PORT TIMES: datagrams of 100 bytes
     inside bash -c 'exec 3>/dev/udp/$0/$1; for i in $(seq "$2"); do printf %0100d 0 >&3; done' "$@"
@@ -148,12 +155,12 @@ programs() {
     mkfifo "$work/pipe"; sleep 1
     inside ncat --send-only $a.2 7001 <"$work/pipe" & exec 9>"$work/pipe"; sleep 0.5
     check "programmes : rien n'est observé sans demande" not observing
-    check "programmes : première demande" client programmes
+    check "programmes : première demande" programs_list
     check "programmes : observation en cours" observing
     head -c 5000000 /dev/zero >&9
     send_udp $a.2 7002 10; send_udp ${b}2 7003 7; send_udp ::ffff:$a.2 7004 5
     head -c 3000 /dev/zero | inside ncat --send-only 127.0.0.1 7005
-    sleep 0.5; client programmes --json >"$work/programs.json"
+    sleep 0.5; programs_list >"$work/programs.json"
     check "TCP ouvert avant : envoi exact" listed 7001 false 0 5000000
     check "TCP ouvert avant : réception exacte" listed 7001 true 5000000 0
     check "UDP : envoi exact" listed 7002 false 0 1000
@@ -161,9 +168,9 @@ programs() {
     check "UDP IPv6 : envoi exact" listed 7003 false 0 700
     check "UDP IPv6 : réception exacte" listed 7003 true 700 0
     check "UDP IPv4 par un socket IPv6 : compté une fois" listed 7004 false 0 500
-    check "le nom du programme est donné" grep -q '"name": "ncat"' "$work/programs.json"
-    check "la boucle locale est ignorée" not grep -q '"port": 7005' "$work/programs.json"
-    check "la liste est complète" grep -q '"complete": true' "$work/programs.json"
+    check "le nom du programme est donné" grep -q '"name":"ncat"' "$work/programs.json"
+    check "la boucle locale est ignorée" not grep -q '"port":7005' "$work/programs.json"
+    check "la liste est complète" grep -q '"complete":true' "$work/programs.json"
     exec 9>&-; sleep 11
     check "l'observation s'arrête seule" not observing
     [ -e "$work/failed" ] && cat "$work/programs.json"

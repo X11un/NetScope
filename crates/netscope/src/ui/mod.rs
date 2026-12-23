@@ -260,9 +260,7 @@ impl Drop for Restore {
 
 pub fn run() -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
-        return Err(io::Error::other(
-            "l'écran interactif demande un terminal ; essayez « netscope debit »",
-        ));
+        return Err(io::Error::other("l'écran interactif demande un terminal"));
     }
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [SIGTERM, SIGHUP, SIGINT] {

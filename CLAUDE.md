@@ -28,6 +28,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 ## Architecture
 - `netscope`, l'interface, n'a aucun privilège. `netscoped`, le service, garde le minimum
   de capacités, reçoit des demandes précises par socket Unix et vérifie leur auteur.
+- Tout passe par l'écran interactif : pas de commandes sans écran ni de `--json`, sauf
+  `secours`, et `bloquer` tant que la page Filtres ne sait pas créer un filtre.
 - Sans le service, Débit, Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
   programmes : fexit. Sortie : tcx. Programmes :
