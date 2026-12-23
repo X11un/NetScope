@@ -14,11 +14,12 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
   `observer` compte par programme ; `server` tient le socket ;
   `history` tient l'historique ; `capture` copie les trames ;
+  `names` apprend les noms des sites ;
   `store` écrit les fichiers ; `privileges` abandonne les droits.
 - `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON. Seule
   exception : après la réponse à une demande de capture, les trames suivent sur la connexion.
 
-Les options (historique, trames, IP publique) sont gardées par le service, dans
+Les options (historique, trames, noms des sites, IP publique) sont gardées par le service, dans
 `/var/lib/netscope/options.json`, et éteintes au départ. Une installation plus ancienne, qui avait
 déjà un historique, le garde allumé.
 
@@ -130,6 +131,26 @@ trames et écrit le fichier, lisible par l'utilisateur seul.
   celles qui passent sur le câble.
 - Ce qu'un filtre de NetScope bloque, dans un sens ou dans l'autre, n'apparaît pas.
 
+Les filtres d'affichage suivent la syntaxe de Wireshark, pour les champs les plus utiles. Un mot
+inconnu est refusé avec une explication. `tls` et `http` reconnaissent le début d'un message : la
+suite, dans les trames suivantes, est seulement `tcp`. `quic` désigne UDP 443.
+
+## Noms des sites
+
+Deux programmes eBPF, sur le groupe de contrôle racine, copient vers le service deux sortes de
+paquets : les réponses DNS, et le début d'une connexion chiffrée (TCP 443), où le nom du site
+est encore lisible. Ils laissent tout passer, et s'ajoutent à ceux des autres logiciels.
+Une recherche inverse aurait donné le nom de l'hébergeur, et prévenu le serveur DNS.
+
+- 2048 adresses, 3 noms chacune ; les plus anciennes sont oubliées. En mémoire seulement.
+- « (+1) » : cette adresse a porté un autre nom. Beaucoup de sites partagent une adresse, et le
+  nom affiché est le dernier vu : c'est une indication, pas une preuve.
+- Un nom qui contient autre chose que lettres, chiffres, `-`, `_` et `.` est refusé.
+- Pas de nom si le DNS est chiffré ou passe par TCP, et que la connexion cache aussi le sien (ECH)
+  ou n'utilise pas TCP (QUIC) ; ni pour une connexion plus ancienne que l'option.
+
+Coût mesuré dans une machine virtuelle : moins de 0,1 µs par paquet.
+
 ## Diagnostic
 
 Il suit la chaîne et nomme le premier maillon cassé : carte, passerelle, Internet, DNS.
@@ -168,6 +189,8 @@ fausser l'essai, et la page le signale.
   tous les utilisateurs.
 - L'option Trames montre à l'utilisateur autorisé, donc à tous ses programmes, le contenu non
   chiffré des échanges de toute la machine. N'importe lequel d'entre eux peut aussi l'allumer.
+- L'option Noms des sites lui montre les sites visités par tous les utilisateurs, tant que le
+  service tourne.
 - L'historique montre à l'utilisateur autorisé l'activité réseau de tous les programmes de la
   machine, pendant 30 jours. Le fichier n'est lisible que par le service et root.
 - `CAP_PERFMON`, nécessaire pour les programmes, permet de lire la mémoire du noyau. C'est le

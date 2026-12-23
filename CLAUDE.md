@@ -25,6 +25,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
   l'interface.
 - Une commande de secours retire tout d'un coup.
 - Une capture n'est écrite sur le disque qu'à la demande (`s`), par l'interface.
+- Les noms des sites restent en mémoire : ni disque, ni question posée au réseau.
 - L'historique ne garde ni adresse ni contenu, 30 jours au plus, et reste effaçable.
 - Ne jamais remplacer un programme XDP ou tc d'un autre logiciel, ni toucher à `firewalld`.
 
@@ -35,7 +36,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
   `secours`.
 - Sans le service, Accueil (débits), Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
-  programmes : fexit. Sortie et capture : tcx. Blocage d'un programme : BPF LSM, par le chemin du
+  programmes : fexit. Sortie et capture : tcx. Noms : cgroup_skb. Blocage d'un programme : BPF LSM, par le chemin du
   fichier exécuté. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
 - Peu de dépendances, version et documentation vérifiées avant usage. `unsafe` refusé par
   défaut, expliqué s'il est nécessaire.
@@ -64,3 +65,4 @@ l'installation ou le diagnostic, reprendre les bancs d'essai retirés du projet 
 virtuelle, sans root) : `git show 58aedba:scripts/test-in-vm.sh`, et de même
 `test-service.sh`, `test-install.sh`, `test-diagnosis.sh` et `hidden.c`. `test-service.sh` utilise
 `--socket`, retiré depuis du service : à adapter, avec `--donnees` pour chaque service.
+`ip netns exec` cache `/sys/fs/cgroup` : l'y remonter pour essayer les noms.

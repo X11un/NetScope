@@ -45,6 +45,9 @@ Touche `o`. Toutes sont éteintes après l'installation ; le service retient vos
   ouvrir avec Wireshark. Ce fichier contient tout ce qui n'est pas chiffré : relisez-le avant de
   le partager. `/` filtre avec les mots de Wireshark (`ip.addr == 10.0.0.1 and not dns`) ; `h`
   donne les filtres possibles et comment les assembler.
+- **Noms des sites** : `www.exemple.fr` à côté de l'adresse, dans Programmes et Trames. Les noms
+  sont lus dans ce qui passe : rien n'est demandé à Internet, rien n'est écrit sur le disque.
+  Une connexion ouverte avant d'allumer l'option peut rester sans nom.
 - **IP publique** : dans la page Réseau.
 
 Sans installation, `./target/release/netscope` suffit pour les pages Accueil, Réseau et
