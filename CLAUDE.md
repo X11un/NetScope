@@ -19,7 +19,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Ne pas contourner un test qui échoue. « Ça compile » n'est pas « ça marche ».
 
 ## Filtres
-- Tout est désactivé après l'installation.
+- Tout est désactivé après l'installation, et à chaque démarrage du service : les filtres
+  confirmés restent seulement dans la liste.
 - Un nouveau filtre s'annule après 15 s sans confirmation. Le service décide, pas
   l'interface.
 - Une commande de secours retire tout d'un coup.
@@ -51,5 +52,6 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 ## Vérifier
 `cargo fmt --check`, `cargo clippy --all-targets` sans avertissement, `cargo test`,
 `shellcheck` s'il est présent, et `scripts/test-in-vm.sh` dès que le service ou l'eBPF change
-(vrai noyau, sans root), et `scripts/test-diagnosis.sh` dès que le diagnostic change.
+(vrai noyau, sans root), et `scripts/test-diagnosis.sh` dès que le diagnostic change, et
+`scripts/test-install.sh` dès que l'unité systemd, l'installation ou la liste gardée change.
 Couleurs et cadres : seulement ceux de `ui/theme.rs`.

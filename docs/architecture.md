@@ -12,7 +12,8 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
 - `crates/netscope` : écran et commande de secours. Marche sans le service pour le débit.
 - `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
-  `observer` compte par programme ; `server` tient le socket ; `privileges` abandonne les droits.
+  `observer` compte par programme ; `server` tient le socket ;
+  `store` garde la liste ; `privileges` abandonne les droits.
 - `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON.
 
 libbpf-rs plutôt qu'Aya : l'eBPF est écrit en C, dont libbpf est la référence, et la crate
@@ -35,8 +36,9 @@ seulement un nombre dans une table : cela ne dépend d'aucun chargement.
    vérifie aussi l'heure : même si le service est figé, le filtre cesse d'agir.
 2. Confirmé, il reste jusqu'à ce qu'on le désactive ou que le service s'arrête.
 
-Rien n'est épinglé dans le noyau : si le service meurt, le noyau retire tout. La liste des
-filtres n'est qu'en mémoire : elle est oubliée avec lui.
+Rien n'est épinglé dans le noyau : si le service meurt, le noyau retire tout. Les filtres
+confirmés sont écrits dans `/var/lib/netscope/filtres.json` ; au démarrage ils reviennent dans
+la liste, désactivés. Redémarrer est donc toujours un moyen de s'en sortir.
 
 Le port d'un filtre est celui de destination : un port de cette machine en entrée, de l'autre
 en sortie. Bloquer le ping ne bloque pas le reste d'ICMP, dont le réseau a besoin.
@@ -101,6 +103,8 @@ fausser l'essai, et la page le signale.
 | Faille dans le service | seulement `CAP_BPF`, `CAP_NET_ADMIN` et `CAP_PERFMON`, sans retour possible |
 | Programme XDP d'un autre logiciel | refus ; l'accroche utilisée ne peut pas le remplacer |
 | Programme tcx d'un autre logiciel | il reste en place ; celui de NetScope s'ajoute avant lui |
+| Service détourné | utilisateur propre au service (`DynamicUser`), sans accès à `/home` ni à Internet, appels système limités (`systemd/netscoped.service`) |
+| Liste gardée abîmée | mise de côté ; le service démarre avec une liste vide |
 | Paquet mal formé | il passe : le filtre ne coupe que ce qui est demandé |
 
 ## Limites
@@ -109,8 +113,6 @@ fausser l'essai, et la page le signale.
   tous les utilisateurs.
 - `CAP_PERFMON`, nécessaire pour les programmes, permet de lire la mémoire du noyau. C'est le
   droit le plus fort du service.
-- Le service garde l'uid 0 : il ne peut plus ignorer les droits des fichiers, mais ceux de
-  root lui restent ouverts. À traiter avec l'unité systemd.
 - Une adresse source se falsifie : bloquer une adresse n'authentifie personne.
 - Une adresse vue à travers un tunnel (VPN, PPPoE) n'est pas reconnue, et la carte d'un VPN
   n'est pas filtrable : Ethernet et Wi-Fi seulement.
@@ -124,4 +126,5 @@ fausser l'essai, et la page le signale.
 `scripts/test-in-vm.sh` essaie le vrai service dans une machine virtuelle, sans root.
 `sudo scripts/test-service.sh` fait les mêmes essais sur le noyau en cours, dans des réseaux
 virtuels isolés. `scripts/test-diagnosis.sh` casse une connexion virtuelle à chaque maillon,
-sans root.
+sans root. `scripts/test-install.sh` installe et désinstalle dans un Fedora virtuel, avec son
+systemd et SELinux actif ; il réutilise l'image que `test-in-vm.sh` construit.
