@@ -12,7 +12,7 @@ cargo build --release
 | `netscope` | écran interactif |
 | `netscope debit [--json]` | débit de chaque carte, mesuré pendant une seconde |
 
-Touches : `↑↓` carte, `←→` ou `1` à `5` page, `q` quitter.
+Touches : `↑↓` carte, `u` octets ou bits, `←→` ou `1` à `5` page, `q` quitter.
 
 **État :** la page Débit fonctionne, sans aucun privilège. Les pages Programmes, Filtres,
 Réseau et Diagnostic ne sont pas encore écrites.

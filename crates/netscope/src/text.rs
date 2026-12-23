@@ -29,25 +29,68 @@ pub fn shorten(text: &str, width: usize) -> String {
     short
 }
 
-/// A size in decimal units, 7 columns at most: "88,3 ko".
-pub fn size(bytes: f64) -> String {
-    const UNITS: [&str; 6] = ["ko", "Mo", "Go", "To", "Po", "Eo"];
-    if bytes.round() < 1000.0 {
-        return format!("{} o", bytes.round());
-    }
-    let mut value = bytes / 1000.0;
-    let mut unit = 0;
-    // The rounded value decides, so that "1000 ko" is never shown.
-    while value.round() >= 1000.0 && unit + 1 < UNITS.len() {
-        value /= 1000.0;
-        unit += 1;
-    }
-    let decimals = usize::from(value < 99.95);
-    format!("{value:.decimals$} {}", UNITS[unit]).replace('.', ",")
+/// How rates are shown. Volumes are always in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Unit {
+    #[default]
+    Bytes,
+    /// As providers and speed tests count.
+    Bits,
 }
 
-pub fn rate(bytes_per_second: f64) -> String {
-    size(bytes_per_second) + "/s"
+impl Unit {
+    /// How many of this unit make one byte.
+    pub fn per_byte(self) -> f64 {
+        match self {
+            Self::Bytes => 1.0,
+            Self::Bits => 8.0,
+        }
+    }
+
+    /// Columns of the longest rate: "88,3 ko/s" or "88,3 kbit/s".
+    pub fn rate_width(self) -> usize {
+        match self {
+            Self::Bytes => 9,
+            Self::Bits => 11,
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::Bytes => Self::Bits,
+            Self::Bits => Self::Bytes,
+        }
+    }
+}
+
+/// Three digits, a decimal prefix and `unit`.
+fn quantity(amount: f64, unit: &str) -> String {
+    const PREFIXES: [&str; 6] = ["k", "M", "G", "T", "P", "E"];
+    if amount.round() < 1000.0 {
+        return format!("{} {unit}", amount.round());
+    }
+    let mut value = amount / 1000.0;
+    let mut prefix = 0;
+    // The rounded value decides, so that "1000 ko" is never shown.
+    while value.round() >= 1000.0 && prefix + 1 < PREFIXES.len() {
+        value /= 1000.0;
+        prefix += 1;
+    }
+    let decimals = usize::from(value < 99.95);
+    format!("{value:.decimals$} {}{unit}", PREFIXES[prefix]).replace('.', ",")
+}
+
+/// A size, 7 columns at most: "88,3 ko".
+pub fn size(bytes: f64) -> String {
+    quantity(bytes, "o")
+}
+
+pub fn rate(bytes_per_second: f64, unit: Unit) -> String {
+    let name = match unit {
+        Unit::Bytes => "o/s",
+        Unit::Bits => "bit/s",
+    };
+    quantity(bytes_per_second * unit.per_byte(), name)
 }
 
 #[cfg(test)]
@@ -73,6 +116,13 @@ mod tests {
         ] {
             assert_eq!(size(bytes), expected);
         }
+    }
+
+    #[test]
+    fn rates_are_shown_in_bytes_or_bits() {
+        assert_eq!(rate(308e6, Unit::Bytes), "308 Mo/s");
+        assert_eq!(rate(308e6, Unit::Bits), "2,5 Gbit/s");
+        assert_eq!(rate(2.0, Unit::Bits), "16 bit/s");
     }
 
     #[test]

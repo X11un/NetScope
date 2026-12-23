@@ -8,10 +8,10 @@ use ratatui::widgets::Paragraph;
 
 use super::theme::{DIM, GOOD, GRAPH_ROWS, RECEIVED, SENT, STRONG, WARNING, Way, frame};
 use crate::link::{Link, State};
-use crate::text::{rate, shorten, size};
+use crate::text::{Unit, rate, shorten, size};
 use crate::traffic::{Card, HISTORY, Rates};
 
-const SCALE_WIDTH: usize = 9;
+const SCALE_WIDTH: usize = 10;
 /// Columns of the frame that are not the graph: borders, spaces and scale.
 const FRAME_MARGIN: usize = SCALE_WIDTH + 5;
 /// Lines of the frame other than the two graphs.
@@ -24,6 +24,7 @@ pub struct View<'a> {
     pub cards: &'a [Card],
     /// Position in `cards`.
     pub selected: usize,
+    pub unit: Unit,
     /// The last reading failed: what is shown is old.
     pub stale: bool,
 }
@@ -45,7 +46,7 @@ pub fn draw(target: &mut Frame, area: Rect, view: &View) {
         let [width, lines] = [columns + FRAME_MARGIN, FRAME_LINES + 2 * rows]
             .map(|n| u16::try_from(n).unwrap_or(u16::MAX));
         let place = Rect { x: area.x + 1, y: area.y, width, height: lines }.intersection(area);
-        draw_card(target, place, card, columns, rows, view.stale);
+        draw_card(target, place, card, columns, rows, view);
         list.y += place.height;
         list.height -= place.height;
     }
@@ -67,8 +68,9 @@ fn draw_card(
     card: &Card,
     columns: usize,
     rows: usize,
-    stale: bool,
+    view: &View,
 ) {
+    let &View { unit, stale, .. } = view;
     let (text, style) = state(&card.link);
     let block = frame(vec![
         Span::styled(shorten(&card.link.name, columns / 2), STRONG),
@@ -76,9 +78,11 @@ fn draw_card(
     ]);
     let mut lines = Vec::with_capacity(usize::from(area.height));
     for (way, rates) in [(&RECEIVED, &card.received), (&SENT, &card.sent)] {
-        let scale = scale_for(rates.maximum().unwrap_or(0.0));
-        lines.push(figures(way, rates, usize::from(area.width).saturating_sub(4), stale));
-        lines.extend((0..rows).rev().map(|row| graph_row(way, rates, scale, row, rows, columns)));
+        let scale = scale_for(rates.maximum().unwrap_or(0.0), unit);
+        lines.push(figures(way, rates, usize::from(area.width).saturating_sub(4), view));
+        lines.extend(
+            (0..rows).rev().map(|row| graph_row(way, rates, (scale, unit), row, rows, columns)),
+        );
     }
     lines.push(time_axis(columns));
     lines.push(totals(&card.link, columns));
@@ -87,25 +91,28 @@ fn draw_card(
 }
 
 /// "↓ Réception  88,3 ko/s  moy.  651 ko/s  max.  4,0 Mo/s", as far as it fits.
-fn figures(way: &Way, rates: &Rates, width: usize, stale: bool) -> Line<'static> {
-    let show = |value: Option<f64>| value.map_or_else(|| "—".into(), rate);
-    let current = if stale { None } else { rates.current() };
-    let mut spans = vec![Span::styled(format!("{} {:>9}", way.title, show(current)), way.text)];
-    let mut used = 21;
+fn figures(way: &Way, rates: &Rates, width: usize, view: &View) -> Line<'static> {
+    let show =
+        |value: Option<f64>| value.map_or_else(|| "—".into(), |value| rate(value, view.unit));
+    let wide = view.unit.rate_width();
+    let current = if view.stale { None } else { rates.current() };
+    let mut spans = vec![Span::styled(format!("{} {:>wide$}", way.title, show(current)), way.text)];
+    let mut used = 12 + wide;
     for (label, value) in [("max.", rates.maximum()), ("moy.", rates.average())] {
-        used += 16;
+        used += 7 + wide;
         if used <= width {
             // The maximum is the last to go, but the mean is shown before it.
-            spans.insert(1, Span::raw(format!(" {:>9}", show(value))));
+            spans.insert(1, Span::raw(format!(" {:>wide$}", show(value))));
             spans.insert(1, Span::styled(format!("  {label}"), DIM));
         }
     }
     Line::from(spans)
 }
 
-/// The first of 1, 2, 5, 10, 20... ko/s that is enough, so that the scale does
-/// not move at each new maximum.
-fn scale_for(maximum: f64) -> f64 {
+/// The first of 1, 2, 5, 10, 20... thousand units that is enough, so that the
+/// scale does not move at each new maximum. In bytes per second.
+fn scale_for(maximum: f64, unit: Unit) -> f64 {
+    let maximum = maximum * unit.per_byte();
     let mut scale = 1000.0;
     for factor in [2.0, 2.5, 2.0].into_iter().cycle() {
         if scale >= maximum {
@@ -113,7 +120,7 @@ fn scale_for(maximum: f64) -> f64 {
         }
         scale *= factor;
     }
-    scale
+    scale / unit.per_byte()
 }
 
 /// Height of a bar in eighths of a row; at least one if there is any traffic.
@@ -130,14 +137,14 @@ fn bar_height(rate: f64, scale: f64, rows: usize) -> usize {
 fn graph_row(
     way: &Way,
     rates: &Rates,
-    scale: f64,
+    (scale, unit): (f64, Unit),
     row: usize,
     rows: usize,
     columns: usize,
 ) -> Line<'static> {
     const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let label = if row + 1 == rows {
-        rate(scale).replace(",0", "")
+        rate(scale, unit).replace(",0", "")
     } else if row == 0 {
         "0".into()
     } else {
@@ -196,7 +203,7 @@ fn draw_list(target: &mut Frame, area: Rect, view: &View) {
         .enumerate()
         .skip(first)
         .take(height)
-        .map(|(position, card)| list_line(card, position == view.selected, view.stale))
+        .map(|(position, card)| list_line(card, position == view.selected, view))
         .collect();
     if lines.len() < total {
         let hidden = total - lines.len();
@@ -206,7 +213,9 @@ fn draw_list(target: &mut Frame, area: Rect, view: &View) {
     target.render_widget(Paragraph::new(lines), area);
 }
 
-fn list_line(card: &Card, selected: bool, stale: bool) -> Line<'static> {
+fn list_line(card: &Card, selected: bool, view: &View) -> Line<'static> {
+    let &View { unit, stale, .. } = view;
+    let wide = unit.rate_width();
     let (text, dot) = state(&card.link);
     let name = shorten(&card.link.name, NAME_WIDTH);
     let mut spans = vec![
@@ -217,8 +226,8 @@ fn list_line(card: &Card, selected: bool, stale: bool) -> Line<'static> {
     for (way, rates) in [(&RECEIVED, &card.received), (&SENT, &card.sent)] {
         let current = if stale { None } else { rates.current() };
         let style = if current.is_some_and(|rate| rate > 0.0) { way.text } else { DIM };
-        let value = current.map_or_else(|| "—".into(), rate);
-        spans.push(Span::styled(format!("  {} {value:>9}", way.arrow), style));
+        let value = current.map_or_else(|| "—".into(), |value| rate(value, unit));
+        spans.push(Span::styled(format!("  {} {value:>wide$}", way.arrow), style));
     }
     if card.link.state != State::Connected {
         spans.push(Span::styled(format!("  {text}"), DIM));
@@ -235,8 +244,10 @@ mod tests {
         for (maximum, scale) in
             [(0.0, 1e3), (1000.0, 1e3), (1001.0, 2e3), (4e3, 5e3), (6e3, 1e4), (4.1e6, 5e6)]
         {
-            assert_eq!(scale_for(maximum), scale);
+            assert_eq!(scale_for(maximum, Unit::Bytes), scale);
         }
+        // 308 Mo/s is 2,464 Gbit/s: the scale is 5 Gbit/s.
+        assert_eq!(scale_for(308e6, Unit::Bits), 5e9 / 8.0);
     }
 
     #[test]

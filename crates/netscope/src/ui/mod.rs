@@ -16,6 +16,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
+use crate::text::Unit;
 use crate::traffic::Traffic;
 use theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
 
@@ -47,13 +48,21 @@ struct App {
     traffic: Traffic,
     /// Kernel index of the card in the frame.
     selected: Option<u32>,
+    unit: Unit,
     failure: Option<(Instant, String)>,
     complete: bool,
 }
 
 impl App {
     fn new() -> Self {
-        Self { page: 0, traffic: Traffic::default(), selected: None, failure: None, complete: true }
+        Self {
+            page: 0,
+            traffic: Traffic::default(),
+            selected: None,
+            unit: Unit::default(),
+            failure: None,
+            complete: true,
+        }
     }
 
     fn read_counters(&mut self) {
@@ -93,6 +102,7 @@ impl App {
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
             KeyCode::Char('q') => return false,
+            KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
             KeyCode::Left | KeyCode::BackTab => {
                 self.page = (self.page + PAGES.len() - 1) % PAGES.len();
@@ -130,6 +140,7 @@ impl App {
                 &rates::View {
                     cards: self.traffic.cards(),
                     selected: self.position().unwrap_or(0),
+                    unit: self.unit,
                     stale: self.failure.is_some(),
                 },
             ),
@@ -177,7 +188,11 @@ impl App {
         }
         let mut keys = vec![("←→", "page"), ("q", "quitter")];
         if PAGES[self.page].0 == Page::Rates {
-            keys.insert(0, ("↑↓", "carte"));
+            let other = match self.unit {
+                Unit::Bytes => "en bits",
+                Unit::Bits => "en octets",
+            };
+            keys.splice(0..0, [("↑↓", "carte"), ("u", other)]);
         }
         Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
             [Span::styled(format!(" {key} "), STRONG), Span::styled(format!("{action}  "), DIM)]
@@ -291,6 +306,7 @@ mod tests {
                     for cards in [0, 1, 40] {
                         let mut app = app(cards);
                         app.page = page;
+                        app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
                         for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
                             screen(&app, width, height);
                         }

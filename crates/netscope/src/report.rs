@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::link::{self, State};
-use crate::text::{rate, size};
+use crate::text::{Unit, rate, size};
 use crate::traffic::Traffic;
 
 #[derive(Serialize)]
@@ -66,7 +66,9 @@ pub fn rates(json: bool) -> io::Result<bool> {
             "CARTE", "RÉCEPTION", "ENVOI", "TOTAL REÇU", "TOTAL ENV."
         )?;
         for card in traffic.cards() {
-            let show = |value: Option<f64>| value.map_or_else(|| "—".into(), rate);
+            let show = |value: Option<f64>| {
+                value.map_or_else(|| "—".into(), |value| rate(value, Unit::Bytes))
+            };
             let [received, sent] = [card.link.received, card.link.sent].map(|n| size(n as f64));
             writeln!(
                 out,
