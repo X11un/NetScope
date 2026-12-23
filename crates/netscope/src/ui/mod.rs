@@ -1,7 +1,9 @@
 //! The interactive screen.
 
+mod diagnostic;
 mod filters;
 mod form;
+mod network;
 mod programs;
 mod rates;
 mod theme;
@@ -13,9 +15,8 @@ use std::time::{Duration, Instant};
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::layout::{Constraint, Layout};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
@@ -24,7 +25,7 @@ use crate::text::Unit;
 use crate::traffic::Traffic;
 use filters::Filters;
 use netscope_proto::Request;
-use theme::{ACTIVE_TAB, DIM, FRAME_WIDTH, STRONG, WARNING};
+use theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
 
 const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
@@ -57,6 +58,8 @@ struct App {
     unit: Unit,
     filters: Filters,
     programs: programs::View,
+    network: network::View,
+    diagnostic: diagnostic::View,
     /// To send to the service.
     request: Option<Request>,
     failure: Option<(Instant, String)>,
@@ -72,6 +75,8 @@ impl App {
             unit: Unit::default(),
             filters: Filters::default(),
             programs: programs::View::default(),
+            network: network::View::default(),
+            diagnostic: diagnostic::View::default(),
             request: None,
             failure: None,
             complete: true,
@@ -93,6 +98,14 @@ impl App {
                 self.failure = Some((since, error.to_string()));
             }
         }
+    }
+
+    /// Starts what the page shown needs, and takes what is ready. Returns
+    /// whether something changed.
+    fn work(&mut self) -> bool {
+        let page = PAGES[self.page].0;
+        let network = self.network.work(page == Page::Network);
+        self.diagnostic.work(page == Page::Diagnostic) || network
     }
 
     fn position(&self) -> Option<usize> {
@@ -133,6 +146,9 @@ impl App {
             KeyCode::Left | KeyCode::BackTab => {
                 self.page = (self.page + PAGES.len() - 1) % PAGES.len();
             }
+            KeyCode::Char('r') if PAGES[self.page].0 == Page::Diagnostic => self.diagnostic.again(),
+            KeyCode::Up if PAGES[self.page].0 == Page::Network => self.network.scroll(false),
+            KeyCode::Down if PAGES[self.page].0 == Page::Network => self.network.scroll(true),
             KeyCode::Up if PAGES[self.page].0 == Page::Rates => self.select(false),
             KeyCode::Up if PAGES[self.page].0 == Page::Programs => self.programs.select(false),
             KeyCode::Down if PAGES[self.page].0 == Page::Programs => self.programs.select(true),
@@ -174,8 +190,8 @@ impl App {
             ),
             Page::Programs => self.programs.draw(frame, body, self.unit),
             Page::Filters => self.filters.draw(frame, body),
-            Page::Network => coming(frame, body, "Réseau", 5),
-            Page::Diagnostic => coming(frame, body, "Diagnostic", 5),
+            Page::Network => self.network.draw(frame, body),
+            Page::Diagnostic => self.diagnostic.draw(frame, body, self.filters.any_active()),
         }
         frame.render_widget(self.footer(), footer);
     }
@@ -227,6 +243,11 @@ impl App {
             };
             keys.splice(0..0, [("↑↓", what), ("u", other)]);
         }
+        match PAGES[self.page].0 {
+            Page::Network => keys.insert(0, ("↑↓", "défiler")),
+            Page::Diagnostic => keys.insert(0, ("r", "refaire l'essai")),
+            _ => {}
+        }
         if PAGES[self.page].0 == Page::Programs {
             keys.insert(0, ("b", "bloquer"));
         }
@@ -240,23 +261,6 @@ impl App {
             [Span::styled(format!(" {key} "), STRONG), Span::styled(format!("{action}  "), DIM)]
         }))
     }
-}
-
-/// Stands for a page that does not exist yet.
-fn coming(frame: &mut Frame, area: Rect, title: &'static str, step: u8) {
-    let place = Rect {
-        x: area.x + 1,
-        y: area.y,
-        width: area.width.saturating_sub(2).min(FRAME_WIDTH),
-        height: 4,
-    }
-    .intersection(area);
-    let text = format!("Pas encore disponible : prévue à l'étape {step}.");
-    frame.render_widget(theme::frame(vec![Span::styled(title, STRONG)]), place);
-    frame.render_widget(
-        Paragraph::new(text).style(DIM).wrap(Wrap { trim: true }),
-        place.inner(Margin::new(2, 1)),
-    );
 }
 
 /// Gives the terminal back, however the screen ends. After a panic, the hook
@@ -303,6 +307,7 @@ pub fn run() -> io::Result<()> {
             }
             changed = true;
         }
+        changed |= app.work();
         if changed {
             terminal.draw(|frame| app.draw(frame))?;
             changed = false;
@@ -368,6 +373,8 @@ mod tests {
                             _ => filters::tests::with(32, State::Confirmed),
                         };
                         app.programs = programs::tests::with(cards);
+                        app.network = network::tests::with(cards);
+                        app.diagnostic = diagnostic::tests::with(cards);
                         app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
                         if cards == 0 && page == 2 {
                             app.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));

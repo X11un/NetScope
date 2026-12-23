@@ -8,10 +8,10 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::Paragraph;
 
 use super::form::{Form, Outcome};
-use super::theme::{DIM, FRAME_WIDTH, GOOD, RECEIVED, SENT, STRONG, WARNING, frame, window};
+use super::theme::{DIM, GOOD, RECEIVED, SENT, STRONG, WARNING, frame, page, text_frame, window};
 use crate::service::{Failure, describe, describe_count, describe_mode, describe_rule, label};
 use crate::text::shorten;
 
@@ -61,6 +61,11 @@ impl Filters {
             Some(Ok(status)) => &status.filters,
             _ => &[],
         }
+    }
+
+    /// Whether a filter can disturb the diagnosis.
+    pub fn any_active(&self) -> bool {
+        self.list().iter().any(|filter| !matches!(filter.state, State::Off(_)))
     }
 
     fn position(&self) -> usize {
@@ -154,11 +159,9 @@ impl Filters {
     }
 
     pub fn draw(&self, target: &mut Frame, area: Rect) {
-        let area =
-            Rect { x: area.x + 1, width: area.width.saturating_sub(2).min(FRAME_WIDTH), ..area }
-                .intersection(area);
+        let area = page(area);
         if let Some(form) = &self.form {
-            draw_lines(target, area, "Nouveau filtre", form.lines());
+            text_frame(target, area, "Nouveau filtre", form.lines());
             return;
         }
         let list = self.list();
@@ -181,7 +184,7 @@ impl Filters {
             message.push(Line::styled(format!("▲ {failure}."), WARNING));
         }
         if list.is_empty() {
-            draw_lines(target, area, "Filtres", message);
+            text_frame(target, area, "Filtres", message);
             return;
         }
 
@@ -208,22 +211,9 @@ impl Filters {
         {
             let mut lines = describe_filter(filter);
             lines.extend(message);
-            draw_lines(target, rest, "Détail", lines);
+            text_frame(target, rest, "Détail", lines);
         }
     }
-}
-
-/// A frame as high as its text.
-fn draw_lines(target: &mut Frame, area: Rect, title: &'static str, lines: Vec<Line<'static>>) {
-    let width = usize::from(area.width.saturating_sub(4)).max(1);
-    let count: usize = lines.iter().map(|line| line.width().div_ceil(width).max(1)).sum();
-    let height = u16::try_from(count).unwrap_or(u16::MAX).saturating_add(2);
-    let place = Rect { height, ..area }.intersection(area);
-    target.render_widget(frame(vec![Span::styled(title, STRONG)]), place);
-    target.render_widget(
-        Paragraph::new(lines).wrap(Wrap { trim: false }),
-        place.inner(Margin::new(2, 1)),
-    );
 }
 
 fn state_style(state: State) -> Style {

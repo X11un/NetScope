@@ -3,14 +3,17 @@
 //! Green, orange and red are only for states. Colours come from the 256-colour
 //! palette, which nearly every terminal has; crossterm honours `NO_COLOR`.
 
+use ratatui::Frame;
+use ratatui::layout::{Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType};
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
 use crate::text::{Unit, rate};
 
 pub const GOOD: Style = Style::new().fg(Color::Green);
 pub const WARNING: Style = Style::new().fg(Color::Indexed(208));
+pub const BAD: Style = Style::new().fg(Color::Indexed(203)).add_modifier(Modifier::BOLD);
 /// Secondary text, borders and axes.
 pub const DIM: Style = Style::new().fg(Color::Indexed(244));
 pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
@@ -63,6 +66,25 @@ pub fn frame<'a>(title: Vec<Span<'a>>) -> Block<'a> {
     line.extend(title);
     line.push(Span::raw(" "));
     Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Line::from(line))
+}
+
+/// The part of the page where frames go.
+pub fn page(area: Rect) -> Rect {
+    let width = area.width.saturating_sub(2).min(FRAME_WIDTH);
+    Rect { x: area.x + 1, width, ..area }.intersection(area)
+}
+
+/// A frame as high as its text.
+pub fn text_frame(target: &mut Frame, area: Rect, title: &'static str, lines: Vec<Line<'static>>) {
+    let width = usize::from(area.width.saturating_sub(4)).max(1);
+    let count: usize = lines.iter().map(|line| line.width().div_ceil(width).max(1)).sum();
+    let height = u16::try_from(count).unwrap_or(u16::MAX).saturating_add(2);
+    let place = Rect { height, ..area }.intersection(area);
+    target.render_widget(frame(vec![Span::styled(title, STRONG)]), place);
+    target.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: false }),
+        place.inner(Margin::new(2, 1)),
+    );
 }
 
 /// Both rates of a line: "  ↓ 88,3 ko/s  ↑ 1,0 ko/s". None is not zero.

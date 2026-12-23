@@ -17,6 +17,7 @@ const NLMSG_NOOP: u16 = 1;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const NLM_F_REQUEST: u16 = 0x01;
+const NLM_F_ACK: u16 = 0x04;
 const NLM_F_DUMP_INTR: u16 = 0x10;
 const NLM_F_DUMP: u16 = 0x300;
 
@@ -166,22 +167,34 @@ fn read_datagram(
     Ok(())
 }
 
-fn request(kind: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
+fn request(kind: u16, flags: u16, body: &[u8]) -> Result<Vec<u8>, Error> {
     let length = u32::try_from(MESSAGE_HEADER + body.len()).map_err(|_| Error::TooLarge)?;
     let mut message = Vec::with_capacity(MESSAGE_HEADER + body.len());
     message.extend(length.to_ne_bytes());
     message.extend(kind.to_ne_bytes());
-    message.extend((NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
+    message.extend((NLM_F_REQUEST | flags).to_ne_bytes());
     message.extend(SEQUENCE.to_ne_bytes());
     message.extend(0u32.to_ne_bytes());
     message.extend(body);
     Ok(message)
 }
 
+/// An attribute for a request.
+pub fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    // Values are a few bytes; a wrong length would be refused by the kernel.
+    bytes.extend(u16::try_from(value.len() + ATTRIBUTE_HEADER).unwrap_or(0).to_ne_bytes());
+    bytes.extend(kind.to_ne_bytes());
+    bytes.extend(value);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    bytes
+}
+
 /// One attempt, on its own socket so that no late reply of another attempt can
 /// be mixed in. Returns whether the kernel listed a consistent state.
-fn dump_once(
+fn exchange(
     kind: u16,
+    flags: u16,
     body: &[u8],
     wanted: u16,
     deadline: Instant,
@@ -190,7 +203,7 @@ fn dump_once(
     // For NETLINK_ROUTE, rustix takes no protocol.
     let socket = socket_with(AddressFamily::NETLINK, SocketType::RAW, SocketFlags::CLOEXEC, None)?;
     let kernel = SocketAddrNetlink::new(0, 0);
-    sendto(&socket, &request(kind, body)?, SendFlags::empty(), &kernel)?;
+    sendto(&socket, &request(kind, flags, body)?, SendFlags::empty(), &kernel)?;
 
     let mut buffer = vec![0u8; RECEIVE_BUFFER];
     let mut progress = Progress::default();
@@ -248,7 +261,7 @@ where
     let mut attempt = 1;
     loop {
         let mut list = T::default();
-        let result = dump_once(kind, body, wanted, deadline, &mut |payload| {
+        let result = exchange(kind, NLM_F_DUMP, body, wanted, deadline, &mut |payload| {
             decode(&mut list, payload);
         });
         match result {
@@ -262,21 +275,17 @@ where
     }
 }
 
+/// Asks the kernel for one thing. Its acknowledgement ends the answer.
+pub fn get(kind: u16, body: &[u8], wanted: u16, each: &mut dyn FnMut(&[u8])) -> Result<(), Error> {
+    exchange(kind, NLM_F_ACK, body, wanted, Instant::now() + DEADLINE, each).map(|_| ())
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
 
-    pub fn attribute(kind: u16, value: &[u8]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        bytes.extend(u16::try_from(value.len() + 4).unwrap().to_ne_bytes());
-        bytes.extend(kind.to_ne_bytes());
-        bytes.extend(value);
-        bytes.resize(bytes.len().next_multiple_of(4), 0);
-        bytes
-    }
-
     fn message(kind: u16, flags: u16, payload: &[u8]) -> Vec<u8> {
-        let mut bytes = request(kind, payload).unwrap();
+        let mut bytes = request(kind, 0, payload).unwrap();
         bytes[6..8].copy_from_slice(&flags.to_ne_bytes());
         bytes.resize(bytes.len().next_multiple_of(4), 0);
         bytes

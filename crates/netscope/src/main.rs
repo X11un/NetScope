@@ -1,10 +1,14 @@
 //! NetScope: shows what the network of this machine does.
 
+mod diagnosis;
 mod link;
 mod netlink;
+mod probe;
 mod programs;
 mod rescue;
+mod route;
 mod service;
+mod task;
 mod text;
 mod traffic;
 mod ui;

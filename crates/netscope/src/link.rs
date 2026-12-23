@@ -104,7 +104,7 @@ pub fn read() -> Result<Links, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::netlink::tests::attribute;
+    use crate::netlink::attribute;
 
     fn message(name: &[u8], flags: u32) -> Vec<u8> {
         let mut bytes = vec![0u8; LINK_HEADER];
