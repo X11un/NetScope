@@ -24,6 +24,8 @@ molette pour défiler ; `Maj` enfoncée pour sélectionner du texte.
 
 - Page Programmes : `b` bloque le programme choisi. « Sans programme connu » : du trafic
   passe par la carte sans qu'aucun programme ne l'explique.
+  `p` montre les ports ouverts : quel programme attend des connexions, et depuis où on peut
+  le joindre. `b` y bloque le port choisi, sur la carte choisie dans Accueil.
 - Page Filtres : `n` nouveau, `Entrée` garder, `espace` activer ou désactiver, `Suppr`
   supprimer, `x` tout désactiver.
 
@@ -32,16 +34,17 @@ tout le réseau d'un programme. Activé, il s'annule après 15 s si on ne le gar
 
 Les filtres gardés restent dans la liste, mais sont **désactivés** à chaque démarrage.
 
-## Options
+## Paramètres
 
-Touche `o`. Toutes sont éteintes après l'installation ; le service retient vos choix.
+Touche `o`. On y choisit aussi le thème et le dossier où enregistrer les trames. Les options sont
+toutes éteintes après l'installation.
 
 - **Historique des programmes** : 30 jours, sur cette machine seulement. Pour chaque programme,
   son fichier et ses octets par heure et par jour, jamais les adresses ni le contenu. Dans la page
   Programmes, `p` change de période, « nouveau » signale un programme vu pour la première fois
   depuis moins de 24 h, et `e`, deux fois, efface tout. Éteindre l'option efface aussi tout.
 - **Trames** : une page de plus, qui montre chaque trame de la carte choisie dans Accueil.
-  `espace` commence et arrête, `s` enregistre ce qui est affiché dans `~/netscope-N.pcap`, à
+  `espace` commence et arrête, `s` enregistre ce qui est affiché dans `netscope-N.pcap`, à
   ouvrir avec Wireshark. Ce fichier contient tout ce qui n'est pas chiffré : relisez-le avant de
   le partager. `/` filtre avec les mots de Wireshark (`ip.addr == 10.0.0.1 and not dns`) ; `h`
   donne les filtres possibles et comment les assembler.

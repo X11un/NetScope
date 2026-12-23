@@ -14,7 +14,7 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
   `observer` compte par programme ; `server` tient le socket ;
   `history` tient l'historique ; `capture` copie les trames ;
-  `names` apprend les noms des sites ;
+  `names` apprend les noms des sites ; `ports` dit qui tient un port ouvert ;
   `store` écrit les fichiers ; `privileges` abandonne les droits.
 - `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON. Seule
   exception : après la réponse à une demande de capture, les trames suivent sur la connexion.
@@ -97,6 +97,20 @@ toutes les 5 minutes et à l'arrêt : une coupure de courant perd ces 5 minutes 
 
 Coût mesuré dans une machine virtuelle, entre deux réseaux virtuels : environ 0,7 µs de plus
 par envoi TCP de 1000 octets, et une différence proche du bruit par envoi de 64 Ko.
+
+### Ports ouverts
+
+L'interface lit la liste dans `/proc/net`, sans privilège. Le service ajoute les programmes, avec
+un itérateur eBPF qui parcourt les fichiers ouverts : il ne tourne que pendant la lecture,
+toutes les 2 s, quand cette vue est affichée.
+
+- « toutes les cartes » veut dire que le programme accepte tout le monde. Un pare-feu peut
+  l'empêcher : NetScope ne lit pas les règles de `firewalld`.
+- « programme inconnu » : service absent, port tenu par le noyau, ou programme déjà parti.
+- Le chemin complet n'est connu que pour les programmes de l'utilisateur ; sinon, le nom du
+  fichier.
+- Les conteneurs ont leurs propres ports, qui n'apparaissent pas.
+- 2048 ports au plus ; au-delà, la liste est dite incomplète.
 
 ### Un programme qui se cache
 

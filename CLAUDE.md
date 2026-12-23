@@ -38,6 +38,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
   programmes : fexit. Sortie et capture : tcx. Noms : cgroup_skb. Blocage d'un programme : BPF LSM, par le chemin du
   fichier exécuté. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
+- Préférences d'affichage : l'interface, dans `~/.config/netscope`. Options : le service.
 - Peu de dépendances, version et documentation vérifiées avant usage. `unsafe` refusé par
   défaut, expliqué s'il est nécessaire.
 
@@ -54,7 +55,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Une passerelle qui ignore les pings n'est pas une panne si Internet répond.
 
 ## Écran
-- Couleurs, cadres et listes : seulement ceux de `ui/theme.rs`. Rien de coupé sans le dire ;
+- Couleurs, cadres et listes : seulement ceux de `ui/theme.rs` ; toute nouvelle couleur entre
+  dans `COLOURS`, pour les autres thèmes. Rien de coupé sans le dire ;
   utilisable en 80×24, deux colonnes à partir de `WIDE`.
 - Toute action à la souris existe aussi au clavier ; toute touche est dans l'aide (`?`).
 
