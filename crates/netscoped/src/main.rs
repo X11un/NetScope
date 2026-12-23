@@ -8,6 +8,7 @@ mod history;
 mod kernel;
 mod names;
 mod observer;
+mod ports;
 mod privileges;
 mod server;
 mod store;
@@ -28,6 +29,7 @@ use history::Recorder;
 use names::Watcher;
 use netscope_proto::{Choice, Options, Refusal, Request, Response, SOCKET, is_card_name};
 use observer::Observer;
+use ports::Ports;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 /// The files of the data directory.
@@ -77,6 +79,8 @@ struct Service {
     recorder: Option<Recorder>,
     capture: Option<Capture>,
     names: Option<Watcher>,
+    /// From the first question about them.
+    ports: Option<Ports>,
     /// The directory of the files.
     data: PathBuf,
     /// The last writing of the list failed.
@@ -103,6 +107,7 @@ impl Service {
             recorder: None,
             capture: None,
             names: None,
+            ports: None,
             data,
             unsaved: false,
         };
@@ -142,6 +147,16 @@ impl Service {
             *self.options.get_mut(choice) = false;
             _ = store::write(&self.data.join(OPTIONS), &self.options);
         })
+    }
+
+    fn ports(&mut self) -> Result<Response, Refusal> {
+        let ports = match self.ports.take() {
+            Some(ports) => ports,
+            None => Ports::start()?,
+        };
+        let owners = ports.read()?;
+        self.ports = Some(ports);
+        Ok(Response::Ports(owners))
     }
 
     fn start_capture(&mut self, card: &str) -> Result<(), Refusal> {
@@ -220,6 +235,7 @@ impl server::Handler for Service {
                 None if self.options.names => Response::Refused(Refusal::Internal),
                 None => Response::Refused(Refusal::NoNames),
             },
+            Request::Ports {} => self.ports().unwrap_or_else(Response::Refused),
             Request::SetOption { option, on } => match self.set(option, on) {
                 Ok(()) => self.command(Request::Status {}, now),
                 Err(refusal) => Response::Refused(refusal),

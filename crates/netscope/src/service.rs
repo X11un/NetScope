@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use netscope_proto::{
-    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Names, Programs, Refusal, Request,
-    Response, Rule, SOCKET, State, Status,
+    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Names, PortOwner, Programs, Refusal,
+    Request, Response, Rule, SOCKET, State, Status,
 };
 
 use crate::link;
@@ -87,6 +87,14 @@ pub fn ask_programs() -> Result<Programs, Failure> {
 fn ask_history(request: &Request) -> Result<History, Failure> {
     match exchange(request)? {
         Response::History(history) => Ok(history),
+        Response::Refused(refusal) => Err(Failure::Refused(refusal)),
+        _ => Err(Failure::Refused(Refusal::BadRequest)),
+    }
+}
+
+pub fn ask_ports() -> Result<Vec<PortOwner>, Failure> {
+    match exchange(&Request::Ports {})? {
+        Response::Ports(owners) => Ok(owners),
         Response::Refused(refusal) => Err(Failure::Refused(refusal)),
         _ => Err(Failure::Refused(Refusal::BadRequest)),
     }

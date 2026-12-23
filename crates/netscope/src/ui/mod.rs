@@ -9,6 +9,7 @@ mod history;
 mod home;
 mod network;
 mod options;
+mod ports;
 mod programs;
 mod theme;
 
@@ -31,6 +32,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use crate::link;
 use crate::names::Names;
 use crate::service::{Answer, Worker};
+use crate::settings::Settings;
 use crate::text::Unit;
 use crate::traffic::Traffic;
 use filters::Filters;
@@ -143,6 +145,7 @@ impl App {
             self.network.work(page == Page::Network, public),
             self.diagnostic.work(page == Page::Diagnostic),
             self.frames.work(&self.names),
+            self.programs.work(page == Page::Programs),
         ]
         .contains(&true)
     }
@@ -161,6 +164,9 @@ impl App {
 
     /// After an answer of the service.
     fn follow_options(&mut self) {
+        if let Some(options) = self.filters.options() {
+            self.programs.set_history(options.history);
+        }
         // While the service does not answer, they are still right.
         if self.filters.options().is_some_and(|options| !options.names) {
             self.names = Names::default();
@@ -210,7 +216,7 @@ impl App {
             }
             code if PAGES[self.page].0 == Page::Frames && {
                 let card = self.card_name().map(str::to_owned);
-                self.frames.handle(code, card.as_deref())
+                self.frames.handle(code, card.as_deref(), &self.options.settings)
             } => {}
             _ if PAGES[self.page].0 == Page::Filters && self.filters.takes(key.code) => {
                 let cards = self.traffic.cards().iter().filter(|card| !card.link.loopback);
@@ -220,7 +226,7 @@ impl App {
             }
             KeyCode::Char('q') => return false,
             KeyCode::Char('b') if PAGES[self.page].0 == Page::Programs => {
-                match self.programs.block() {
+                match self.programs.block(self.card_name()) {
                     Ok(request) => {
                         self.request = Some(request);
                         // Where the trial is shown, to keep it or not.
@@ -235,7 +241,7 @@ impl App {
                 self.notice = Some((Instant::now(), "choisissez un programme, puis b"));
             }
             KeyCode::Char('p') if PAGES[self.page].0 == Page::Programs => {
-                self.programs.next_period();
+                self.programs.next_tab();
             }
             KeyCode::Char('e')
                 if PAGES[self.page].0 == Page::Programs && self.programs.shows_history() =>
@@ -288,7 +294,7 @@ impl App {
                 let hit = clicks.iter().find(|(area, _)| area.contains(place));
                 match hit.map(|(_, target)| *target) {
                     Some(Target::Page(page)) => self.page = page,
-                    Some(Target::Period(period)) => self.programs.show_period(period),
+                    Some(Target::Period(period)) => self.programs.show_tab(period),
                     Some(Target::Program(row)) => {
                         self.programs.show_present();
                         self.programs.pick(row);
@@ -344,7 +350,10 @@ impl App {
                 },
                 &mut clicks,
             ),
-            Page::Programs => self.programs.draw(frame, body, self.unit, &self.names, &mut clicks),
+            Page::Programs => {
+                let card = self.card_name();
+                self.programs.draw(frame, body, self.unit, &self.names, card, &mut clicks);
+            }
             Page::Filters => self.filters.draw(frame, body, &mut clicks),
             Page::Network => self.network.draw(frame, body),
             Page::Diagnostic => self.diagnostic.draw(frame, body, self.filters.any_active()),
@@ -361,6 +370,7 @@ impl App {
             clicks.clear();
             draw_help(frame, body);
         }
+        theme::paint(frame.buffer_mut(), self.options.settings.theme);
         clicks
     }
 
@@ -428,7 +438,7 @@ impl App {
         let mut shown = match PAGES[self.page].0 {
             Page::Home => vec![("↑↓", "carte")],
             Page::Programs => {
-                let mut keys = vec![("↑↓", "programme"), ("p", "période"), ("b", "bloquer")];
+                let mut keys = vec![("↑↓", "choisir"), ("p", "vue"), ("b", "bloquer")];
                 if self.programs.shows_history() {
                     keys.push(("e", "effacer"));
                 }
@@ -445,7 +455,7 @@ impl App {
             _ => false,
         };
         if !typing {
-            shown.extend([("←→", "page"), ("o", "options"), ("?", "aide"), ("q", "quitter")]);
+            shown.extend([("←→", "page"), ("o", "paramètres"), ("?", "aide"), ("q", "quitter")]);
         }
         // The help has them all.
         for less in ["←→", "Fin", "o", "h"] {
@@ -460,11 +470,11 @@ impl App {
 fn draw_help(frame: &mut Frame, area: Rect) {
     const HELP: [(&str, &str); 17] = [
         ("1 à 6, ←→", "changer de page"),
-        ("o", "options : historique, trames, noms, IP publique"),
+        ("o", "paramètres : options, thème, dossier des trames"),
         ("↑↓", "choisir une ligne, ou défiler"),
         ("u", "débits en octets ou en bits"),
-        ("b", "bloquer un programme"),
-        ("p", "programmes : maintenant, 24 h, 7 ou 30 jours"),
+        ("b", "bloquer un programme, ou un port ouvert"),
+        ("p", "programmes : maintenant, ports ouverts, historique"),
         ("e", "effacer l'historique des programmes"),
         ("n", "nouveau filtre sur une adresse, un port…"),
         ("Entrée", "garder un filtre à l'essai"),
@@ -547,6 +557,7 @@ pub fn run() -> io::Result<()> {
     execute!(io::stdout(), EnableMouseCapture)?;
     let service = Worker::start()?;
     let mut app = App::new();
+    app.options.settings = Settings::read();
     let mut next = Instant::now();
     let mut changed = true;
     let mut clicks = Clicks::new();
@@ -636,17 +647,21 @@ mod tests {
     #[test]
     fn every_window_size_can_be_drawn() {
         std::thread::scope(|scope| {
-            for page in 0..PAGES.len() {
+            // The last one is the ports, inside the programs.
+            for page in 0..=PAGES.len() {
                 scope.spawn(move || {
                     for cards in [0, 1, 40] {
                         let mut app = app(cards);
-                        app.page = page;
+                        app.page = if page == PAGES.len() { 1 } else { page };
                         app.filters = match cards {
                             0 => Filters::default(),
                             1 => filters::tests::with(3, State::Trial { milliseconds_left: 7_000 }),
                             _ => filters::tests::with(32, State::Confirmed),
                         };
                         app.programs = programs::tests::with(cards);
+                        if page == PAGES.len() {
+                            app.programs.next_tab();
+                        }
                         app.network = network::tests::with(cards);
                         app.diagnostic = diagnostic::tests::with(cards);
                         app.frames = frames::tests::with(cards);
@@ -733,7 +748,7 @@ mod tests {
         press(&mut app, 'e');
         press(&mut app, 'e');
         assert!(app.request.is_none());
-        for _ in 0..3 {
+        for _ in 0..4 {
             press(&mut app, 'p');
             for (width, height) in (1..150).step_by(3).flat_map(|w| (1..45).map(move |h| (w, h))) {
                 screen(&app, width, height);
@@ -780,5 +795,23 @@ mod tests {
         app.filters = filters::tests::with(1, State::Confirmed);
         app.follow_options();
         assert_eq!(app.page, 0);
+    }
+
+    #[test]
+    fn every_theme_has_all_the_colours() {
+        for page in 0..PAGES.len() {
+            for help in [false, true] {
+                let mut app = app(2);
+                app.page = page;
+                app.programs = programs::tests::with(2);
+                app.network = network::tests::with(2);
+                app.diagnostic = diagnostic::tests::with(2);
+                app.frames = frames::tests::with(2);
+                (app.help, app.options.shown) = (help, !help);
+                let mut terminal = Terminal::new(TestBackend::new(130, 60)).unwrap();
+                terminal.draw(|frame| _ = app.draw(frame)).unwrap();
+                assert!(theme::tests::is_known(terminal.backend().buffer()), "page {page}");
+            }
+        }
     }
 }

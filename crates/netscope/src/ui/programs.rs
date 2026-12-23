@@ -9,6 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::history::{self, Period};
+use super::ports;
 use super::theme::{
     ACCENT, ACTIVE, Clicks, DIM, STRONG, Target, WARNING, amount, list, marker, panel, room, row,
     sparkline, split, title,
@@ -19,18 +20,29 @@ use crate::programs::{Activity, Exchange, Identity, Program};
 use crate::service::Failure;
 use crate::text::{Unit, escape, shorten, size};
 
-/// None is the present.
-const PERIODS: [(Option<Period>, &str); 4] = [
-    (None, "Maintenant"),
-    (Some(Period::Day), "24 heures"),
-    (Some(Period::Week), "7 jours"),
-    (Some(Period::Month), "30 jours"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Present,
+    Past(Period),
+    Ports,
+}
+
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Present, "Maintenant"),
+    (Tab::Ports, "Ports ouverts"),
+    // Only with the history.
+    (Tab::Past(Period::Day), "24 heures"),
+    (Tab::Past(Period::Week), "7 jours"),
+    (Tab::Past(Period::Month), "30 jours"),
 ];
+const WITHOUT_HISTORY: usize = 2;
 
 #[derive(Default)]
 pub struct View {
-    /// Position in `PERIODS`.
-    period: usize,
+    /// Position in `TABS`.
+    tab: usize,
+    has_history: bool,
+    ports: ports::View,
     history: history::View,
     activity: Activity,
     /// None until the first answer.
@@ -69,20 +81,46 @@ impl View {
         self.history.new_programs().len()
     }
 
-    pub fn next_period(&mut self) {
-        self.period = (self.period + 1) % PERIODS.len();
+    /// From the options.
+    pub fn set_history(&mut self, on: bool) {
+        self.has_history = on;
+        self.show_tab(self.tab);
     }
 
-    pub fn show_period(&mut self, wanted: usize) {
-        self.period = wanted.min(PERIODS.len() - 1);
+    /// Returns whether something changed.
+    pub fn work(&mut self, shown: bool) -> bool {
+        self.ports.work(shown && self.tab() == Tab::Ports)
+    }
+
+    fn tabs(&self) -> &'static [(Tab, &'static str)] {
+        if self.has_history { &TABS } else { &TABS[..WITHOUT_HISTORY] }
+    }
+
+    fn tab(&self) -> Tab {
+        TABS[self.tab].0
+    }
+
+    fn period(&self) -> Option<Period> {
+        match self.tab() {
+            Tab::Past(period) => Some(period),
+            _ => None,
+        }
+    }
+
+    pub fn next_tab(&mut self) {
+        self.tab = (self.tab + 1) % self.tabs().len();
+    }
+
+    pub fn show_tab(&mut self, wanted: usize) {
+        self.tab = if wanted < self.tabs().len() { wanted } else { 0 };
     }
 
     pub fn show_present(&mut self) {
-        self.period = 0;
+        self.tab = 0;
     }
 
     pub fn shows_history(&self) -> bool {
-        PERIODS[self.period].0.is_some()
+        self.period().is_some()
     }
 
     fn compare(&mut self, cards: Option<[u64; 2]>) {
@@ -110,7 +148,10 @@ impl View {
     }
 
     pub fn select(&mut self, down: bool) {
-        if let Some(period) = PERIODS[self.period].0 {
+        if self.tab() == Tab::Ports {
+            return self.ports.select(down);
+        }
+        if let Some(period) = self.period() {
             return self.history.select(period, down);
         }
         let position = self.position();
@@ -118,7 +159,10 @@ impl View {
     }
 
     pub fn pick(&mut self, wanted: usize) {
-        if let Some(period) = PERIODS[self.period].0 {
+        if self.tab() == Tab::Ports {
+            return self.ports.pick(wanted);
+        }
+        if let Some(period) = self.period() {
             return self.history.pick(period, wanted);
         }
         if let Some(program) = self.activity.programs.get(wanted) {
@@ -127,8 +171,12 @@ impl View {
     }
 
     /// Asks to block the selected program, or says why it cannot be.
-    pub fn block(&self) -> Result<Request, &'static str> {
-        if let Some(period) = PERIODS[self.period].0 {
+    /// `card` is the one to close a port on.
+    pub fn block(&self, card: Option<&str>) -> Result<Request, &'static str> {
+        if self.tab() == Tab::Ports {
+            return self.ports.block(card);
+        }
+        if let Some(period) = self.period() {
             return self.history.block(period);
         }
         let program = self.activity.programs.get(self.position());
@@ -219,12 +267,16 @@ impl View {
         area: Rect,
         unit: Unit,
         names: &Names,
+        card: Option<&str>,
         clicks: &mut Clicks,
     ) {
         let [periods, area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        self.draw_periods(target, periods, clicks);
-        if let Some(period) = PERIODS[self.period].0 {
+        self.draw_tabs(target, periods, clicks);
+        if self.tab() == Tab::Ports {
+            return self.ports.draw(target, area, card, clicks);
+        }
+        if let Some(period) = self.period() {
             return self.history.draw(target, area, period, clicks);
         }
         let programs = &self.activity.programs;
@@ -245,10 +297,10 @@ impl View {
 }
 
 impl View {
-    fn draw_periods(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
+    fn draw_tabs(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
         let mut place = area;
-        for (i, (_, name)) in PERIODS.iter().enumerate() {
-            let style = if i == self.period { ACTIVE } else { DIM };
+        for (i, (_, name)) in self.tabs().iter().enumerate() {
+            let style = if i == self.tab { ACTIVE } else { DIM };
             let text = Span::styled(format!(" {name} "), style);
             place.width = u16::try_from(text.width()).unwrap_or(u16::MAX);
             let shown = place.intersection(area);
@@ -384,6 +436,8 @@ pub mod tests {
         view.receive(Ok(report(1, 1000, flows(0))), None);
         view.receive(Ok(report(1, 2000, flows(5000))), None);
         view.history = history::tests::with(count);
+        view.has_history = true;
+        view.ports = ports::tests::with(count);
         view
     }
 

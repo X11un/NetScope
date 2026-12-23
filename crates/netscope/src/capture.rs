@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::{self, BufWriter, ErrorKind, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -209,12 +209,11 @@ fn write_pcap(output: &mut impl Write, frames: &[Arc<Frame>]) -> io::Result<()> 
     output.flush()
 }
 
-/// Writes a new file in the home directory, that only the user can read: a
-/// capture can hold secrets. Never replaces one.
-fn save(frames: &[Arc<Frame>]) -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME absent"))?;
+/// Writes a new file that only the user can read: a capture can hold secrets.
+/// Never replaces one.
+fn save(frames: &[Arc<Frame>], folder: &Path) -> io::Result<PathBuf> {
     for number in 1..10_000 {
-        let path = PathBuf::from(&home).join(format!("netscope-{number}.pcap"));
+        let path = folder.join(format!("netscope-{number}.pcap"));
         match OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path) {
             Ok(file) => return write_pcap(&mut BufWriter::new(file), frames).map(|()| path),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -225,10 +224,10 @@ fn save(frames: &[Arc<Frame>]) -> io::Result<PathBuf> {
 }
 
 /// Writes in its own thread: a disk can be slow.
-pub fn save_later(frames: Vec<Arc<Frame>>) -> Receiver<String> {
+pub fn save_later(frames: Vec<Arc<Frame>>, folder: PathBuf) -> Receiver<String> {
     let (sender, receiver) = sync_channel(1);
     let work = move || {
-        let text = match save(&frames) {
+        let text = match save(&frames, &folder) {
             Ok(path) => {
                 let path = crate::text::escape(path.as_os_str().as_encoded_bytes());
                 format!("{} trames enregistrées dans {path}", frames.len())

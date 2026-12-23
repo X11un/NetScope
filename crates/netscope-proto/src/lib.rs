@@ -24,6 +24,8 @@ pub const MAX_FLOWS: usize = 1024;
 /// Most addresses with a name, and most names for each.
 pub const MAX_NAMED: usize = 2048;
 pub const MAX_NAMES: usize = 3;
+/// Most sockets in the answer about ports.
+pub const MAX_PORTS: usize = 2048;
 /// Users under this number belong to the system on Fedora.
 pub const FIRST_HUMAN: u32 = 1000;
 /// Most filters, on or off.
@@ -66,6 +68,8 @@ pub enum Request {
     Names {
         known: u64,
     },
+    /// Which processes wait for others.
+    Ports {},
     /// Turns an option on or off. Off, the history is also erased.
     SetOption {
         option: Choice,
@@ -122,6 +126,7 @@ pub enum Response {
     Programs(Programs),
     History(History),
     Names(Names),
+    Ports(Vec<PortOwner>),
     /// Frames follow.
     Capturing,
     Refused(Refusal),
@@ -217,6 +222,24 @@ pub struct Flow {
     /// Bytes of content, without the headers of the packets.
     pub received: u64,
     pub sent: u64,
+}
+
+/// A process that holds a socket waiting for others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortOwner {
+    /// As in /proc/net.
+    pub inode: u64,
+    pub pid: u32,
+    pub user: u32,
+    /// Of this machine.
+    pub address: IpAddr,
+    pub port: u16,
+    /// Else TCP.
+    pub udp: bool,
+    /// Chosen by the program itself: to escape, and not to trust.
+    pub name: String,
+    /// Name of the file it runs; none for the kernel.
+    pub executable: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

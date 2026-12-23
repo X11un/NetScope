@@ -29,6 +29,16 @@ pub fn shorten(text: &str, width: usize) -> String {
     short
 }
 
+/// The end of a text too long, where it is being typed.
+pub fn end_of(text: &str, width: usize) -> String {
+    let hidden = text.chars().count().saturating_sub(width);
+    if hidden == 0 {
+        return text.to_owned();
+    }
+    let end = text.chars().skip(hidden + 1);
+    std::iter::once('…').chain(end).collect()
+}
+
 /// How rates are shown. Volumes are always in bytes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Unit {

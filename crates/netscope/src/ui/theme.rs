@@ -6,11 +6,13 @@
 use std::ops::Range;
 
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
+use crate::settings::Theme;
 use crate::text::{Unit, rate};
 
 pub const ACCENT: Style = Style::new().fg(Color::Indexed(111)).add_modifier(Modifier::BOLD);
@@ -26,6 +28,57 @@ pub const ACTIVE: Style =
 /// Under the selected row. It sets both colours, for light terminals too.
 pub const SELECTED: Style = Style::new().fg(Color::Indexed(255)).bg(Color::Indexed(237));
 const BORDER: Style = Style::new().fg(Color::Indexed(240));
+
+/// Each colour of the theme `Night`, and what replaces it in `Light`, `Forest`
+/// and `Plain`.
+const COLOURS: [(u8, [u8; 3]); 20] = [
+    // Titles, keys and the current tab; the text of the tab; small graphs.
+    (111, [25, 114, 255]),
+    (234, [255, 234, 234]),
+    (67, [67, 71, 246]),
+    // States.
+    (78, [28, 78, 78]),
+    (215, [130, 215, 215]),
+    (203, [160, 203, 203]),
+    // Secondary text, borders, and the selected row.
+    (245, [242, 245, 245]),
+    (240, [247, 239, 240]),
+    (255, [232, 255, 255]),
+    (237, [253, 236, 237]),
+    // Received: text, then graph.
+    (80, [30, 120, 252]),
+    (30, [116, 28, 240]),
+    (37, [73, 34, 243]),
+    (44, [37, 71, 247]),
+    (123, [23, 157, 254]),
+    // Sent.
+    (177, [90, 186, 249]),
+    (97, [182, 100, 239]),
+    (134, [176, 142, 242]),
+    (171, [133, 149, 246]),
+    (219, [53, 229, 253]),
+];
+
+/// Gives a screen already drawn the colours of the theme.
+pub fn paint(buffer: &mut Buffer, theme: Theme) {
+    let column = match theme {
+        Theme::Night => return,
+        Theme::Light => 0,
+        Theme::Forest => 1,
+        Theme::Plain => 2,
+    };
+    let replace = |colour: &mut Color| {
+        if let Color::Indexed(index) = colour
+            && let Some((_, others)) = COLOURS.iter().find(|(night, _)| night == index)
+        {
+            *index = others[column];
+        }
+    };
+    for cell in &mut buffer.content {
+        replace(&mut cell.fg);
+        replace(&mut cell.bg);
+    }
+}
 
 /// From this width, two panels stand side by side.
 pub const WIDE: u16 = 104;
@@ -277,4 +330,17 @@ pub fn keys(keys: &[(&'static str, &'static str)]) -> Line<'static> {
     Line::from_iter(keys.iter().flat_map(|(key, action)| {
         [Span::styled(format!(" {key} "), ACCENT), Span::styled(format!("{action}  "), DIM)]
     }))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// Whether every colour of a screen of `Night` has one in the others.
+    pub fn is_known(buffer: &Buffer) -> bool {
+        buffer.content.iter().flat_map(|cell| [cell.fg, cell.bg]).all(|colour| match colour {
+            Color::Indexed(index) => COLOURS.iter().any(|(night, _)| *night == index),
+            other => other == Color::Reset,
+        })
+    }
 }

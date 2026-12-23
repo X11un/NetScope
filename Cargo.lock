@@ -389,6 +389,7 @@ dependencies = [
  "netscope-proto",
  "ratatui",
  "rustix",
+ "serde",
  "serde_json",
  "signal-hook",
 ]

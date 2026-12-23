@@ -21,7 +21,8 @@ use crate::capture::{Capture, save_later};
 use crate::decode::{Summary, dump, summary};
 use crate::filter::{self, Filter, GUIDE, MAX_FILTER};
 use crate::names::Names;
-use crate::text::{shorten, size};
+use crate::settings::Settings;
+use crate::text::{end_of, shorten, size};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(8);
 const PAGE: usize = 10;
@@ -144,19 +145,25 @@ impl View {
         self.selected = self.at(position).filter(|_| !is_last).map(|(number, _)| number);
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, settings: &Settings) {
         let frames: Vec<_> =
             (0..self.count()).filter_map(|i| Some(Arc::clone(self.at(i)?.1))).collect();
         if frames.is_empty() {
             self.message = Some((Instant::now(), "rien à enregistrer".into()));
         } else if self.saving.is_none() {
-            self.saving = Some(save_later(frames));
+            match settings.folder() {
+                Ok(folder) => self.saving = Some(save_later(frames, folder)),
+                Err(reason) => {
+                    let text = format!("▲ rien n'est enregistré, {reason} : touche o");
+                    self.message = Some((Instant::now(), text));
+                }
+            }
         }
     }
 
     /// Returns false for a key that is not for this page. `card` is the one to
     /// capture.
-    pub fn handle(&mut self, key: KeyCode, card: Option<&str>) -> bool {
+    pub fn handle(&mut self, key: KeyCode, card: Option<&str>, settings: &Settings) -> bool {
         if self.guide.is_some() {
             self.handle_guide(key);
             return true;
@@ -202,7 +209,7 @@ impl View {
             }
             KeyCode::Char('/') => self.typed = Some(self.filter_text().to_owned()),
             KeyCode::Char('h') => self.guide = Some(0),
-            KeyCode::Char('s') => self.save(),
+            KeyCode::Char('s') => self.save(settings),
             KeyCode::Up => self.pick(position.saturating_sub(1)),
             KeyCode::Down => self.pick(position + 1),
             KeyCode::PageUp => self.pick(position.saturating_sub(PAGE)),
@@ -408,16 +415,6 @@ impl View {
     }
 }
 
-/// The end of a text too long, where it is being typed.
-fn end_of(text: &str, width: usize) -> String {
-    let hidden = text.chars().count().saturating_sub(width);
-    if hidden == 0 {
-        return text.to_owned();
-    }
-    let end = text.chars().skip(hidden + 1);
-    std::iter::once('…').chain(end).collect()
-}
-
 /// Seconds since the first frame: "12,345".
 fn moment(frame: &Captured, origin: u64) -> String {
     let milliseconds = frame.time.saturating_sub(origin) / 1_000_000;
@@ -537,19 +534,21 @@ pub mod tests {
     fn the_filter_keeps_the_place_and_the_end_is_followed() {
         let mut view = with(30);
         assert_eq!((view.count(), view.position()), (30, 29));
-        view.handle(KeyCode::Home, None);
-        view.handle(KeyCode::Down, None);
+        view.handle(KeyCode::Home, None, &Settings::default());
+        view.handle(KeyCode::Down, None, &Settings::default());
         assert_eq!(view.selected, Some(1));
-        view.handle(KeyCode::Char('/'), None);
-        "DNS".chars().for_each(|letter| _ = view.handle(KeyCode::Char(letter), None));
+        view.handle(KeyCode::Char('/'), None, &Settings::default());
+        "DNS"
+            .chars()
+            .for_each(|letter| _ = view.handle(KeyCode::Char(letter), None, &Settings::default()));
         assert_eq!(view.count(), 30);
-        view.handle(KeyCode::Enter, None);
+        view.handle(KeyCode::Enter, None, &Settings::default());
         view.work(&Names::default());
         // Number 1 is not accepted: number 3 is the next one.
         assert_eq!((view.count(), view.at(view.position()).unwrap().0), (10, 3));
-        view.handle(KeyCode::End, None);
+        view.handle(KeyCode::End, None, &Settings::default());
         assert_eq!(view.at(view.position()).unwrap().0, 27);
-        view.handle(KeyCode::Esc, None);
+        view.handle(KeyCode::Esc, None, &Settings::default());
         assert_eq!(view.count(), 30);
     }
 
@@ -570,7 +569,7 @@ pub mod tests {
     #[test]
     fn examples_add_up_and_a_wrong_filter_waits() {
         let mut view = with(30);
-        let press = |view: &mut View, key| _ = view.handle(key, None);
+        let press = |view: &mut View, key| _ = view.handle(key, None, &Settings::default());
         let typed = |view: &View| view.typed.clone().unwrap_or_default();
         press(&mut view, KeyCode::Char('h'));
         press(&mut view, KeyCode::Enter);

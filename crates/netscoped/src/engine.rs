@@ -139,6 +139,7 @@ impl<K: Kernel> Engine<K> {
             | Request::History {}
             | Request::ForgetHistory {}
             | Request::Names { .. }
+            | Request::Ports {}
             | Request::SetOption { .. }
             | Request::Capture { .. } => Err(Refusal::BadRequest),
         };
