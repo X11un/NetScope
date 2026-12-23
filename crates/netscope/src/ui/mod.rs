@@ -298,7 +298,10 @@ impl App {
                         Page::Frames => self.frames.pick(row),
                         Page::Network | Page::Diagnostic => {}
                     },
-                    None => (self.help, self.options.shown) = (false, false),
+                    None => {
+                        (self.help, self.options.shown) = (false, false);
+                        self.frames.close_guide();
+                    }
                 }
                 return;
             }
@@ -435,7 +438,7 @@ impl App {
             shown.extend([("←→", "page"), ("o", "options"), ("?", "aide"), ("q", "quitter")]);
         }
         // The help has them all.
-        for less in ["←→", "Fin", "o"] {
+        for less in ["←→", "Fin", "o", "h"] {
             if keys(&shown).width() > width.into() {
                 shown.retain(|(key, _)| *key != less);
             }
@@ -459,7 +462,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("Suppr", "supprimer le filtre"),
         ("x", "désactiver tous les filtres"),
         ("r", "refaire le diagnostic"),
-        ("/  s", "trames : filtrer, enregistrer"),
+        ("/  h  s", "trames : filtrer, aide des filtres, enregistrer"),
         ("souris", "cliquer sur un onglet ou une ligne"),
         ("Maj+souris", "sélectionner du texte à copier"),
         ("q", "quitter"),

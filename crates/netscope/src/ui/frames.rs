@@ -11,7 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::theme::{
     ACCENT, Clicks, DIM, GOOD, RECEIVED, SENT, STRONG, Target, WARNING, keys, list, marker, panel,
@@ -19,21 +19,23 @@ use super::theme::{
 };
 use crate::capture::{Capture, save_later};
 use crate::decode::{dump, summary};
+use crate::filter::{self, Filter, GUIDE, MAX_FILTER};
 use crate::text::{shorten, size};
 
 const MESSAGE_TIME: Duration = Duration::from_secs(8);
 const PAGE: usize = 10;
-const MAX_FILTER: usize = 60;
 
 #[derive(Default)]
 pub struct View {
     capture: Capture,
     /// Number of a frame. None follows the last one.
     selected: Option<u64>,
-    /// In lower case. Empty shows everything.
-    filter: String,
+    /// None shows everything.
+    filter: Option<Filter>,
     /// The filter being typed.
     typed: Option<String>,
+    /// The selected row of the guide, while it is shown.
+    guide: Option<usize>,
     /// Numbers of the frames that the filter accepts, if there is one.
     accepted: VecDeque<u64>,
     /// The next frame to try.
@@ -48,7 +50,7 @@ impl View {
     }
 
     pub fn is_typing(&self) -> bool {
-        self.typed.is_some()
+        self.typed.is_some() || self.guide.is_some()
     }
 
     /// When the option is turned off.
@@ -74,15 +76,10 @@ impl View {
         while self.accepted.front().is_some_and(|&number| number < self.capture.first) {
             self.accepted.pop_front();
         }
-        if self.filter.is_empty() {
-            return;
-        }
+        let Some(filter) = &self.filter else { return };
         for number in self.next.max(self.capture.first)..self.capture.end() {
-            let accepts = self.capture.get(number).is_some_and(|frame| {
-                let told = summary(frame);
-                let text = format!("{} {} {} {}", told.protocol, told.from, told.to, told.info);
-                text.to_lowercase().contains(&self.filter)
-            });
+            let frame = self.capture.get(number);
+            let accepts = frame.is_some_and(|frame| filter.accepts(frame, &summary(frame)));
             if accepts {
                 self.accepted.push_back(number);
             }
@@ -90,8 +87,8 @@ impl View {
         self.next = self.capture.end();
     }
 
-    fn set_filter(&mut self, filter: &str) {
-        self.filter = filter.trim().to_lowercase();
+    fn set_filter(&mut self, filter: Option<Filter>) {
+        self.filter = filter;
         self.accepted.clear();
         self.next = 0;
         self.accept_new();
@@ -99,7 +96,7 @@ impl View {
 
     /// Of the frames that the filter accepts.
     fn count(&self) -> usize {
-        if self.filter.is_empty() {
+        if self.filter.is_none() {
             usize::try_from(self.capture.end() - self.capture.first).unwrap_or(usize::MAX)
         } else {
             self.accepted.len()
@@ -107,7 +104,7 @@ impl View {
     }
 
     fn at(&self, position: usize) -> Option<(u64, &Arc<Captured>)> {
-        let number = if self.filter.is_empty() {
+        let number = if self.filter.is_none() {
             self.capture.first + position as u64
         } else {
             *self.accepted.get(position)?
@@ -119,7 +116,7 @@ impl View {
     fn position(&self) -> usize {
         let last = self.count().saturating_sub(1);
         let Some(number) = self.selected else { return last };
-        let position = if self.filter.is_empty() {
+        let position = if self.filter.is_none() {
             usize::try_from(number.saturating_sub(self.capture.first)).unwrap_or(last)
         } else {
             self.accepted.partition_point(|&accepted| accepted < number)
@@ -128,6 +125,10 @@ impl View {
     }
 
     pub fn pick(&mut self, position: usize) {
+        if self.guide.is_some() {
+            self.guide = Some(position.min(GUIDE.len() - 1));
+            return self.handle_guide(KeyCode::Enter);
+        }
         // At the end, new frames are followed again.
         let is_last = position + 1 >= self.count();
         self.selected = self.at(position).filter(|_| !is_last).map(|(number, _)| number);
@@ -146,13 +147,33 @@ impl View {
     /// Returns false for a key that is not for this page. `card` is the one to
     /// capture.
     pub fn handle(&mut self, key: KeyCode, card: Option<&str>) -> bool {
+        if self.guide.is_some() {
+            self.handle_guide(key);
+            return true;
+        }
         if let Some(typed) = &mut self.typed {
             match key {
+                // In a quoted text, it is only a character.
+                KeyCode::Char('?') if typed.matches('"').count() % 2 == 0 => self.guide = Some(0),
                 KeyCode::Char(letter) if typed.chars().count() < MAX_FILTER => typed.push(letter),
                 KeyCode::Backspace => _ = typed.pop(),
+                KeyCode::Tab => {
+                    let (word, found) = filter::completions(typed);
+                    if let Some(first) = found.first() {
+                        // As far as they all agree.
+                        let same =
+                            |end: &usize| found.iter().all(|w| w.get(..*end) == first.get(..*end));
+                        let end = (word.len()..=first.len()).rev().find(same).unwrap_or(0);
+                        let start = typed.len() - word.len();
+                        typed.replace_range(start.., &first[..end.max(word.len())]);
+                    }
+                }
+                // Until it is right, it stays to be corrected.
                 KeyCode::Enter => {
-                    let typed = self.typed.take().unwrap_or_default();
-                    self.set_filter(&typed);
+                    if let Ok(filter) = filter::parse(typed) {
+                        self.typed = None;
+                        self.set_filter(filter);
+                    }
                 }
                 KeyCode::Esc => self.typed = None,
                 _ => {}
@@ -169,7 +190,8 @@ impl View {
                     self.accepted.clear();
                 }
             }
-            KeyCode::Char('/') => self.typed = Some(self.filter.clone()),
+            KeyCode::Char('/') => self.typed = Some(self.filter_text().to_owned()),
+            KeyCode::Char('h') => self.guide = Some(0),
             KeyCode::Char('s') => self.save(),
             KeyCode::Up => self.pick(position.saturating_sub(1)),
             KeyCode::Down => self.pick(position + 1),
@@ -177,32 +199,81 @@ impl View {
             KeyCode::PageDown => self.pick(position + PAGE),
             KeyCode::Home => self.pick(0),
             KeyCode::End => self.selected = None,
-            KeyCode::Esc => self.set_filter(""),
+            KeyCode::Esc => self.set_filter(None),
             _ => return false,
         }
         true
     }
 
+    fn filter_text(&self) -> &str {
+        self.filter.as_ref().map_or("", |filter| &filter.text)
+    }
+
+    /// Adds the example to what is typed.
+    fn handle_guide(&mut self, key: KeyCode) {
+        let Some(row) = &mut self.guide else { return };
+        match key {
+            KeyCode::Up => *row = row.saturating_sub(1),
+            KeyCode::Down => *row = (*row + 1).min(GUIDE.len() - 1),
+            KeyCode::PageUp => *row = row.saturating_sub(PAGE),
+            KeyCode::PageDown => *row = (*row + PAGE).min(GUIDE.len() - 1),
+            KeyCode::Enter => {
+                let example = GUIDE[*row].1;
+                let before = self.typed.take().unwrap_or_else(|| self.filter_text().to_owned());
+                self.typed = Some(filter::add(&before, example));
+                self.guide = None;
+            }
+            KeyCode::Esc | KeyCode::Char('h' | 'q' | '?') => self.guide = None,
+            _ => {}
+        }
+    }
+
+    pub fn close_guide(&mut self) {
+        self.guide = None;
+    }
+
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
-        if self.is_typing() {
-            return vec![("Entrée", "filtrer"), ("Échap", "annuler")];
+        if self.guide.is_some() {
+            return vec![("↑↓", "choisir"), ("Entrée", "ajouter au filtre"), ("Échap", "fermer")];
+        }
+        if self.typed.is_some() {
+            return vec![
+                ("Entrée", "filtrer"),
+                ("Tab", "compléter"),
+                ("?", "exemples"),
+                ("Échap", "annuler"),
+            ];
         }
         let action = if self.is_running() { "arrêter" } else { "capturer" };
-        vec![("espace", action), ("/", "filtrer"), ("s", "enregistrer"), ("Fin", "suivre")]
+        vec![
+            ("espace", action),
+            ("/", "filtrer"),
+            ("h", "aide filtres"),
+            ("s", "enregistrer"),
+            ("Fin", "suivre"),
+        ]
     }
 
     /// The lines under the list.
-    fn notes(&self) -> Vec<Line<'static>> {
+    fn notes(&self, width: usize) -> Vec<Line<'static>> {
         let mut notes = Vec::new();
         if let Some(typed) = &self.typed {
             notes.push(Line::from(vec![
                 Span::styled("Filtre : ", ACCENT),
-                Span::raw(typed.clone()),
+                Span::raw(end_of(typed, width.saturating_sub(10))),
                 Span::styled("█", ACCENT),
             ]));
-            notes.push(Line::styled("Exemples : dns   192.168.1.254   :443   syn", DIM));
-        } else if !self.filter.is_empty() {
-            let text = format!("Filtre : {}  (Échap pour l'enlever)", self.filter);
+            let (_, found) = filter::completions(typed);
+            notes.push(match filter::parse(typed) {
+                Ok(None) => Line::styled("Exemples : dns   ip.addr == 192.168.1.1   :443", DIM),
+                Ok(Some(_)) => Line::styled("✓ Entrée pour filtrer", GOOD),
+                Err(_) if !found.is_empty() => Line::styled(shorten(&found.join("  "), width), DIM),
+                Err(reason) => Line::styled(shorten(&format!("▲ {reason}"), width), WARNING),
+            });
+        } else if self.filter.is_some() {
+            let help = "  (Échap pour l'enlever)";
+            let room = width.saturating_sub(9 + help.chars().count());
+            let text = format!("Filtre : {}{help}", shorten(self.filter_text(), room));
             notes.push(Line::styled(text, ACCENT));
         }
         if self.capture.missed > 0 {
@@ -244,7 +315,7 @@ impl View {
             Span::styled(format!("  {}", shorten(card_shown, 16)), DIM),
         ]);
         let inside = panel(target, top, name, corner);
-        let notes = self.notes();
+        let notes = self.notes(inside.width.into());
         let height = u16::try_from(notes.len()).unwrap_or(u16::MAX);
         let [rows, below] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(inside);
@@ -252,7 +323,7 @@ impl View {
         if count == 0 {
             let text = self.nothing(card);
             target.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), rows);
-            return;
+            return self.draw_guide(target, area, clicks);
         }
         let origin = self.capture.origin;
         let line = |i: usize| {
@@ -264,13 +335,47 @@ impl View {
         if let (Some(side), Some((number, frame))) = (side, self.at(selected)) {
             draw_details(target, side, number, frame);
         }
+        self.draw_guide(target, area, clicks);
+    }
+
+    fn draw_guide(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
+        let Some(selected) = self.guide else { return };
+        clicks.clear();
+        let width = area.width.min(78);
+        let height = u16::try_from(GUIDE.len() + 5).unwrap_or(u16::MAX).min(area.height);
+        let place = area.centered(Constraint::Length(width), Constraint::Length(height));
+        target.render_widget(Clear, place);
+        let corner = Line::styled("comme dans Wireshark", DIM);
+        let inside = panel(target, place, title("Filtres des trames"), corner);
+        let [rows, below] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inside);
+        let line = |i: usize| {
+            let (group, text, about) = GUIDE[i];
+            let left = vec![
+                marker(i == selected),
+                Span::styled(format!("{group:<10}"), ACCENT),
+                Span::raw(format!("{text:<32}")),
+                Span::styled(about, DIM),
+            ];
+            row(left, Vec::new(), rows.width.into(), i == selected)
+        };
+        list(target, rows, (GUIDE.len(), selected, "exemple"), line, Target::Row, clicks);
+        let notes = vec![
+            Line::default(),
+            Line::styled("Entrée ajoute l'exemple au filtre, avec and : changez-le ensuite.", DIM),
+            Line::styled(
+                "Sur plusieurs filtres : and = tous, or = au moins un, not = l'inverse.",
+                DIM,
+            ),
+        ];
+        target.render_widget(Paragraph::new(notes), below);
     }
 
     fn nothing(&self, card: Option<&str>) -> Vec<Line<'static>> {
         if let Some(failure) = &self.capture.failure {
             return vec![Line::styled(format!("▲ {failure}."), WARNING)];
         }
-        if self.is_running() || !self.filter.is_empty() {
+        if self.is_running() || self.filter.is_some() {
             return vec![Line::styled("Aucune trame pour l'instant.", DIM)];
         }
         let Some(card) = card else {
@@ -284,6 +389,16 @@ impl View {
             Line::styled("Rien n'est écrit sur le disque sans la touche s.", DIM),
         ]
     }
+}
+
+/// The end of a text too long, where it is being typed.
+fn end_of(text: &str, width: usize) -> String {
+    let hidden = text.chars().count().saturating_sub(width);
+    if hidden == 0 {
+        return text.to_owned();
+    }
+    let end = text.chars().skip(hidden + 1);
+    std::iter::once('…').chain(end).collect()
 }
 
 /// Seconds since the first frame: "12,345".
@@ -393,5 +508,27 @@ pub mod tests {
         assert_eq!(view.at(view.position()).unwrap().0, 27);
         view.handle(KeyCode::Esc, None);
         assert_eq!(view.count(), 30);
+    }
+
+    #[test]
+    fn examples_add_up_and_a_wrong_filter_waits() {
+        let mut view = with(30);
+        let press = |view: &mut View, key| _ = view.handle(key, None);
+        let typed = |view: &View| view.typed.clone().unwrap_or_default();
+        press(&mut view, KeyCode::Char('h'));
+        press(&mut view, KeyCode::Enter);
+        assert_eq!(typed(&view), "dns");
+        press(&mut view, KeyCode::Char('?'));
+        press(&mut view, KeyCode::Down);
+        press(&mut view, KeyCode::Enter);
+        assert_eq!(typed(&view), "dns and tls");
+        " and tcp.po".chars().for_each(|letter| press(&mut view, KeyCode::Char(letter)));
+        press(&mut view, KeyCode::Tab);
+        assert_eq!(typed(&view), "dns and tls and tcp.port");
+        press(&mut view, KeyCode::Enter);
+        assert_eq!((typed(&view).len(), view.count()), (24, 30));
+        " == 53".chars().for_each(|letter| press(&mut view, KeyCode::Char(letter)));
+        press(&mut view, KeyCode::Enter);
+        assert_eq!((view.is_typing(), view.count()), (false, 0));
     }
 }

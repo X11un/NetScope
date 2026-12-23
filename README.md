@@ -41,9 +41,10 @@ Touche `o`. Toutes sont éteintes après l'installation ; le service retient vos
   Programmes, `p` change de période, « nouveau » signale un programme vu pour la première fois
   depuis moins de 24 h, et `e`, deux fois, efface tout. Éteindre l'option efface aussi tout.
 - **Trames** : une page de plus, qui montre chaque trame de la carte choisie dans Accueil.
-  `espace` commence et arrête, `/` filtre, `s` enregistre ce qui est affiché dans
-  `~/netscope-N.pcap`, à ouvrir avec Wireshark. Ce fichier contient tout ce qui n'est pas chiffré :
-  relisez-le avant de le partager.
+  `espace` commence et arrête, `s` enregistre ce qui est affiché dans `~/netscope-N.pcap`, à
+  ouvrir avec Wireshark. Ce fichier contient tout ce qui n'est pas chiffré : relisez-le avant de
+  le partager. `/` filtre avec les mots de Wireshark (`ip.addr == 10.0.0.1 and not dns`) ; `h`
+  donne les filtres possibles et comment les assembler.
 - **IP publique** : dans la page Réseau.
 
 Sans installation, `./target/release/netscope` suffit pour les pages Accueil, Réseau et

@@ -3,6 +3,7 @@
 mod capture;
 mod decode;
 mod diagnosis;
+mod filter;
 mod gap;
 mod link;
 mod netlink;

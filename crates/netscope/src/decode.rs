@@ -12,12 +12,39 @@ const DNS: u16 = 53;
 /// Names of the local network.
 const MDNS: u16 = 5353;
 
+/// What the first bytes of a TCP content look like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Application {
+    Tls,
+    Http,
+}
+
+/// The same as the texts, to compare. Ends are the sender and the receiver.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Facts {
+    pub hardware: Option<[[u8; 6]; 2]>,
+    /// Those of ARP too.
+    pub addresses: Option<[IpAddr; 2]>,
+    pub is_ip: bool,
+    /// Number of the protocol over IP.
+    pub transport: Option<u8>,
+    pub ports: Option<[u16; 2]>,
+    /// Of TCP.
+    pub flags: Option<u8>,
+    /// Bytes carried by TCP, without the headers.
+    pub content: Option<u32>,
+    pub application: Option<Application>,
+    /// The name that DNS is asked for, in lower case.
+    pub question: Option<String>,
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Summary {
     pub protocol: &'static str,
     pub from: String,
     pub to: String,
     pub info: String,
+    pub facts: Facts,
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<u16> {
@@ -38,10 +65,13 @@ fn with_port(address: IpAddr, port: u16) -> String {
 pub fn summary(frame: &Frame) -> Summary {
     let bytes = frame.bytes.as_slice();
     let mut summary = Summary { protocol: "?", ..Summary::default() };
-    let (Some(to), Some(from)) = (bytes.get(..6), bytes.get(6..12)) else {
+    let (Some(to), Some(from)) =
+        (bytes.first_chunk(), bytes.get(6..).and_then(<[u8]>::first_chunk))
+    else {
         summary.info = "trop courte".into();
         return summary;
     };
+    summary.facts.hardware = Some([*from, *to]);
     (summary.from, summary.to) = (hardware(from), hardware(to));
     let mut at = 12;
     let mut kind = u16_at(bytes, at).unwrap_or(0);
@@ -73,6 +103,7 @@ fn arp(bytes: &[u8], summary: &mut Summary) -> Option<()> {
     let address = |at: usize| Some(Ipv4Addr::from(*bytes.get(at..)?.first_chunk::<4>()?));
     let (sender, target) = (address(14)?, address(24)?);
     summary.protocol = "ARP";
+    summary.facts.addresses = Some([sender.into(), target.into()]);
     summary.info = match u16_at(bytes, 6)? {
         1 => format!("qui a {target} ? demandé par {sender}"),
         _ => format!("{sender} est à {}", hardware(bytes.get(8..14)?)),
@@ -124,6 +155,9 @@ fn transport(
     summary: &mut Summary,
 ) -> Option<()> {
     (summary.from, summary.to) = (from.to_string(), to.to_string());
+    summary.facts.addresses = Some([from, to]);
+    summary.facts.is_ip = true;
+    summary.facts.transport = Some(protocol);
     if later {
         summary.protocol = "IP";
         summary.info = "suite d'un paquet découpé".into();
@@ -133,6 +167,7 @@ fn transport(
     let mut show_ports = || {
         let (Some(a), Some(b)) = ports? else { return None };
         (summary.from, summary.to) = (with_port(from, a), with_port(to, b));
+        summary.facts.ports = Some([a, b]);
         Some((a, b))
     };
     match protocol {
@@ -144,10 +179,15 @@ fn transport(
             let names = [(2, "SYN"), (1, "FIN"), (4, "RST"), (16, "ACK")];
             let names = names.iter().filter(|(bit, _)| flags & bit != 0).map(|(_, name)| *name);
             summary.info = names.collect::<Vec<_>>().join(" ");
-            if let Some(size) = content.and_then(|content| content.checked_sub(header))
-                && size > 0
-            {
-                summary.info = format!("{size} octets");
+            summary.facts.flags = Some(flags);
+            let size = content.and_then(|content| content.checked_sub(header));
+            summary.facts.content = size.and_then(|size| u32::try_from(size).ok());
+            // Without a known size, what follows the header is content too.
+            if size != Some(0) {
+                if let Some(size) = size {
+                    summary.info = format!("{size} octets");
+                }
+                application(bytes.get(header..).unwrap_or_default(), summary);
             }
         }
         17 => {
@@ -156,10 +196,11 @@ fn transport(
             let size = usize::from(u16_at(bytes, 4)?).saturating_sub(8);
             summary.info = format!("{size} octets");
             if (a == DNS || b == DNS || a == MDNS)
-                && let Some(text) = dns(bytes.get(8..)?)
+                && let Some((text, question)) = dns(bytes.get(8..)?)
             {
                 summary.protocol = "DNS";
                 summary.info = text;
+                summary.facts.question = question;
             }
         }
         1 | 58 => {
@@ -186,12 +227,29 @@ fn transport(
     Some(())
 }
 
-/// The first question of a DNS message.
-fn dns(bytes: &[u8]) -> Option<String> {
+/// Recognizes the start of a message. What follows in other frames is only TCP.
+fn application(content: &[u8], summary: &mut Summary) {
+    const LONGEST: usize = 200;
+    const METHODS: [&[u8]; 8] =
+        [b"GET ", b"POST ", b"HEAD ", b"PUT ", b"DELETE ", b"OPTIONS ", b"CONNECT ", b"HTTP/1."];
+    if let [0x14..=0x17, 3, ..] = content {
+        summary.protocol = "TLS";
+        summary.facts.application = Some(Application::Tls);
+    } else if METHODS.iter().any(|method| content.starts_with(method)) {
+        let line = content.split(|&byte| byte == b'\r' || byte == b'\n').next();
+        let line = line.unwrap_or_default();
+        summary.protocol = "HTTP";
+        summary.info = escape(&line[..line.len().min(LONGEST)]);
+        summary.facts.application = Some(Application::Http);
+    }
+}
+
+/// What a DNS message says, and the name of its first question.
+fn dns(bytes: &[u8]) -> Option<(String, Option<String>)> {
     let flags = u16_at(bytes, 2)?;
     let answer = flags & 0x8000 != 0;
     if u16_at(bytes, 4)? == 0 {
-        return Some(if answer { "annonce" } else { "question" }.into());
+        return Some((if answer { "annonce" } else { "question" }.into(), None));
     }
     let mut name = String::new();
     let mut rest = bytes.get(12..)?;
@@ -215,7 +273,7 @@ fn dns(bytes: &[u8]) -> Option<String> {
         (true, 3) => "n'existe pas",
         (true, _) => "échec",
     };
-    Some(format!("{what} {name}"))
+    Some((format!("{what} {name}"), Some(name.to_lowercase())))
 }
 
 /// Offset, bytes, and the same as text: "0010  45 00 …  E.". Each line has
@@ -260,7 +318,7 @@ pub mod tests {
         frame(0x0800, &bytes)
     }
 
-    fn dns_question(name: &[u8]) -> Frame {
+    pub fn dns_question(name: &[u8]) -> Frame {
         let mut content = vec![200, 0, 0, 53, 0, 0, 0, 0, 1, 2, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
         content.extend(name);
         packet(17, &content)
@@ -271,7 +329,7 @@ pub mod tests {
         let mut tcp =
             vec![0x01, 0xbb, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x50, 0x12, 0, 0, 0, 0, 0, 0];
         let text = |frame: &Frame| {
-            let Summary { protocol, from, to, info } = summary(frame);
+            let Summary { protocol, from, to, info, .. } = summary(frame);
             format!("{protocol} {from} {to} {info}")
         };
         assert_eq!(text(&packet(6, &tcp)), "TCP 10.0.0.1:443 10.0.0.2:49152 SYN ACK");
