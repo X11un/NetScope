@@ -1,5 +1,6 @@
 //! The interactive screen.
 
+mod filters;
 mod rates;
 mod theme;
 
@@ -16,9 +17,12 @@ use ratatui::widgets::{Paragraph, Wrap};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
+use crate::service::Worker;
 use crate::text::Unit;
 use crate::traffic::Traffic;
-use theme::{ACTIVE_TAB, DIM, STRONG, WARNING};
+use filters::Filters;
+use netscope_proto::Request;
+use theme::{ACTIVE_TAB, DIM, FRAME_WIDTH, STRONG, WARNING};
 
 const PERIOD: Duration = Duration::from_secs(1);
 /// Longest wait for a key, so that a signal is noticed quickly.
@@ -49,6 +53,9 @@ struct App {
     /// Kernel index of the card in the frame.
     selected: Option<u32>,
     unit: Unit,
+    filters: Filters,
+    /// To send to the service.
+    request: Option<Request>,
     failure: Option<(Instant, String)>,
     complete: bool,
 }
@@ -60,6 +67,8 @@ impl App {
             traffic: Traffic::default(),
             selected: None,
             unit: Unit::default(),
+            filters: Filters::default(),
+            request: None,
             failure: None,
             complete: true,
         }
@@ -102,6 +111,12 @@ impl App {
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
             KeyCode::Char('q') => return false,
+            KeyCode::Enter if PAGES[self.page].0 == Page::Filters => {
+                self.request = self.filters.confirm();
+            }
+            KeyCode::Char(' ') if PAGES[self.page].0 == Page::Filters => {
+                self.request = self.filters.toggle();
+            }
             KeyCode::Char('u') => self.unit = self.unit.other(),
             KeyCode::Right | KeyCode::Tab => self.page = (self.page + 1) % PAGES.len(),
             KeyCode::Left | KeyCode::BackTab => {
@@ -145,7 +160,7 @@ impl App {
                 },
             ),
             Page::Programs => coming(frame, body, "Programmes", 3),
-            Page::Filters => coming(frame, body, "Filtres", 4),
+            Page::Filters => self.filters.draw(frame, body),
             Page::Network => coming(frame, body, "Réseau", 5),
             Page::Diagnostic => coming(frame, body, "Diagnostic", 5),
         }
@@ -194,6 +209,9 @@ impl App {
             };
             keys.splice(0..0, [("↑↓", "carte"), ("u", other)]);
         }
+        if PAGES[self.page].0 == Page::Filters {
+            keys.splice(0..0, self.filters.keys());
+        }
         Line::from_iter(keys.into_iter().flat_map(|(key, action)| {
             [Span::styled(format!(" {key} "), STRONG), Span::styled(format!("{action}  "), DIM)]
         }))
@@ -202,9 +220,13 @@ impl App {
 
 /// Stands for a page that does not exist yet.
 fn coming(frame: &mut Frame, area: Rect, title: &'static str, step: u8) {
-    let place =
-        Rect { x: area.x + 1, y: area.y, width: area.width.saturating_sub(2).min(74), height: 4 }
-            .intersection(area);
+    let place = Rect {
+        x: area.x + 1,
+        y: area.y,
+        width: area.width.saturating_sub(2).min(FRAME_WIDTH),
+        height: 4,
+    }
+    .intersection(area);
     let text = format!("Pas encore disponible : prévue à l'étape {step}.");
     frame.render_widget(theme::frame(vec![Span::styled(title, STRONG)]), place);
     frame.render_widget(
@@ -239,6 +261,7 @@ pub fn run() -> io::Result<()> {
     // Before try_init(), which can fail halfway.
     let _restore = Restore;
     let mut terminal = ratatui::try_init()?;
+    let service = Worker::start()?;
     let mut app = App::new();
     let mut next = Instant::now();
     let mut changed = true;
@@ -251,6 +274,10 @@ pub fn run() -> io::Result<()> {
             // Steady pace; after a long pause, start again from now.
             next = if now - next < PERIOD / 2 { next + PERIOD } else { now + PERIOD };
         }
+        while let Ok(answer) = service.answers.try_recv() {
+            app.filters.receive(answer);
+            changed = true;
+        }
         if changed {
             terminal.draw(|frame| app.draw(frame))?;
             changed = false;
@@ -261,6 +288,9 @@ pub fn run() -> io::Result<()> {
                 Event::Key(key) if !app.handle_key(key) => break,
                 _ => changed = true,
             }
+            if let Some(request) = app.request.take() {
+                service.requests.send(request).map_err(io::Error::other)?;
+            }
         }
     }
     Ok(())
@@ -269,7 +299,8 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::link::{Link, State};
+    use crate::link::{self, Link};
+    use netscope_proto::State;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -280,7 +311,7 @@ mod tests {
             let links = (1..=cards).map(|index| Link {
                 index,
                 name: format!("carte{index}"),
-                state: State::Connected,
+                state: link::State::Connected,
                 loopback: false,
                 received: second * second * 50_000,
                 sent: second * 300,
@@ -306,6 +337,11 @@ mod tests {
                     for cards in [0, 1, 40] {
                         let mut app = app(cards);
                         app.page = page;
+                        app.filters = match cards {
+                            0 => Filters::default(),
+                            1 => filters::tests::with(State::Trial { milliseconds_left: 7_000 }),
+                            _ => filters::tests::with(State::Confirmed),
+                        };
                         app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
                         for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
                             screen(&app, width, height);
@@ -324,6 +360,17 @@ mod tests {
             let text = screen(&app, width, height);
             assert!(text.contains("▸ ● carte30"), "{width}x{height}\n{text}");
             assert!(text.contains("autres cartes"), "{width}x{height}\n{text}");
+        }
+    }
+
+    #[test]
+    fn a_trial_and_its_keys_are_shown() {
+        let mut app = app(1);
+        app.page = 2;
+        app.filters = filters::tests::with(State::Trial { milliseconds_left: 6_001 });
+        let text = screen(&app, 80, 24);
+        for expected in ["10.0.0.2 sur veth\\x1b0", "annulé dans 7 s", "Entrée confirmer"] {
+            assert!(text.contains(expected), "{expected}\n{text}");
         }
     }
 

@@ -4,10 +4,12 @@ use std::io::{self, Write};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use netscope_proto::{Request, State as FilterState, Status};
 use serde::Serialize;
 
 use crate::link::{self, State};
-use crate::text::{Unit, rate, size};
+use crate::service::{Failure, ask, describe, describe_count, describe_mode};
+use crate::text::{Unit, escape, rate, size};
 use crate::traffic::Traffic;
 
 #[derive(Serialize)]
@@ -81,4 +83,63 @@ pub fn rates(json: bool) -> io::Result<bool> {
     }
     io::stdout().write_all(&out)?;
     Ok(complete)
+}
+
+fn tell(status: &Status) -> io::Result<()> {
+    let mut out = io::stdout();
+    let Some(filter) = &status.filter else {
+        return writeln!(out, "Aucun filtre.");
+    };
+    writeln!(
+        out,
+        "Bloquer ce qui arrive de {} sur {}\n  {}\n  {}, {}",
+        filter.address,
+        escape(filter.card.as_bytes()),
+        describe(filter.state),
+        describe_count(filter.blocked_packets),
+        describe_mode(filter.mode),
+    )?;
+    if matches!(filter.state, FilterState::Trial { .. }) {
+        writeln!(out, "Pour le garder : netscope confirmer")?;
+    }
+    Ok(())
+}
+
+fn failed(failure: &Failure) -> io::Error {
+    io::Error::other(failure.to_string())
+}
+
+/// Sends `request` and shows the filter.
+pub fn filter(request: &Request, json: bool) -> io::Result<bool> {
+    let status = ask(request).map_err(|failure| failed(&failure))?;
+    if json {
+        writeln!(io::stdout(), "{}", serde_json::to_string_pretty(&status)?)?;
+    } else {
+        tell(&status)?;
+    }
+    Ok(true)
+}
+
+pub fn confirm() -> io::Result<bool> {
+    let status = ask(&Request::Status {}).map_err(|failure| failed(&failure))?;
+    match status.filter {
+        Some(filter) if matches!(filter.state, FilterState::Trial { .. }) => {
+            self::filter(&Request::Confirm { id: filter.id }, false)
+        }
+        _ => Err(io::Error::other("aucun filtre à confirmer")),
+    }
+}
+
+/// Removes every filter, or says how to do it without the help of the service.
+pub fn rescue() -> io::Result<bool> {
+    match ask(&Request::Disable {}) {
+        Ok(_) => writeln!(io::stdout(), "Tous les filtres de NetScope sont retirés.")?,
+        Err(Failure::Absent) => writeln!(io::stdout(), "Service arrêté : aucun filtre actif.")?,
+        Err(failure) => {
+            return Err(io::Error::other(format!(
+                "{failure}\nPour tout retirer sans lui : sudo pkill -KILL -x netscoped"
+            )));
+        }
+    }
+    Ok(true)
 }

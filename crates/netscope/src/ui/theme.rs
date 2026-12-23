@@ -15,6 +15,9 @@ pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
 pub const ACTIVE_TAB: Style =
     Style::new().fg(Color::Indexed(255)).bg(Color::Indexed(238)).add_modifier(Modifier::BOLD);
 
+/// Of the frame of every page.
+pub const FRAME_WIDTH: u16 = 75;
+
 pub const GRAPH_ROWS: usize = 5;
 
 /// One direction of the traffic.
