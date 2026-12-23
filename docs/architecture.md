@@ -6,31 +6,58 @@
 netscope (interface, aucun privilège) ──socket Unix──► netscoped (service)
    │ rtnetlink : cartes et compteurs                       │ libbpf
    ▼                                                       ▼
- noyau                                             XDP (filtre), fexit (programmes)
+ noyau                                             XDP, tcx, LSM (filtres), fexit (programmes)
 ```
 
-- `crates/netscope` : écran et commandes. Marche sans le service pour le débit.
+- `crates/netscope` : écran et commande de secours. Marche sans le service pour le débit.
 - `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
-  entrée-sortie ; `kernel` place le filtre ; `observer` compte par programme ; `server` tient le socket ; `privileges`
-  abandonne les droits.
+  entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
+  `observer` compte par programme ; `server` tient le socket ; `privileges` abandonne les droits.
 - `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON.
 
 libbpf-rs plutôt qu'Aya : l'eBPF est écrit en C, dont libbpf est la référence, et la crate
 contient ses sources.
 
-## Vie d'un filtre
+## Les filtres
 
-1. Le service écrit l'adresse et la fin de l'essai (15 s) dans une table, puis accroche le
-   programme à la carte.
-2. Sans confirmation, le service le retire. Le programme eBPF vérifie aussi l'heure : même
-   si le service est figé, le filtre cesse d'agir.
-3. Confirmé, il reste jusqu'à ce qu'on le désactive ou que le service s'arrête.
+| Ce qui est bloqué | Où |
+|---|---|
+| ce qui arrive sur une carte | XDP |
+| ce qui part d'une carte | tcx, à côté des programmes des autres logiciels |
+| tout le réseau d'un programme | BPF LSM : connexion, envoi et réception refusés |
 
-Rien n'est épinglé dans le noyau : si le service meurt, le noyau retire le filtre. Un filtre
-confirmé ne survit donc pas à un redémarrage du service.
+Pour une carte et un sens, un seul programme eBPF porte tous les filtres, un bit chacun. Un
+paquet demande deux recherches, quel que soit leur nombre (32 au plus). Ajouter un filtre
+charge un nouveau programme, qui remplace l'ancien d'un coup. En désactiver un change
+seulement un nombre dans une table : cela ne dépend d'aucun chargement.
+
+1. Un filtre activé est à l'essai 15 s. Sans confirmation, le service le retire. L'eBPF
+   vérifie aussi l'heure : même si le service est figé, le filtre cesse d'agir.
+2. Confirmé, il reste jusqu'à ce qu'on le désactive ou que le service s'arrête.
+
+Rien n'est épinglé dans le noyau : si le service meurt, le noyau retire tout. La liste des
+filtres n'est qu'en mémoire : elle est oubliée avec lui.
+
+Le port d'un filtre est celui de destination : un port de cette machine en entrée, de l'autre
+en sortie. Bloquer le ping ne bloque pas le reste d'ICMP, dont le réseau a besoin.
 
 **Secours :** `netscope secours`. Si le service ne répond plus :
 `sudo pkill -KILL -x netscoped`.
+
+### Reconnaître un programme
+
+Par le chemin du fichier exécuté. Le blocage tient après une mise à jour du fichier et coupe
+aussi les connexions déjà ouvertes. Ce n'est pas une prison :
+
+- une copie du fichier, ailleurs, n'est pas bloquée ;
+- bloquer un script bloque son interprète, donc tous les scripts de `python3`, par exemple ;
+- un autre programme lancé par le programme bloqué garde le réseau ;
+- la boucle locale reste permise : les noms sont encore résolus par `systemd-resolved`, et un
+  serveur mandataire local reste joignable ;
+- Flatpak et les conteneurs ont leurs propres chemins : `/app/bin/x` peut désigner deux
+  applications ;
+- seuls connexion, envoi et réception passent par ces contrôles : un chemin du noyau qui les
+  évite, comme `splice` en réception, n'a pas été essayé.
 
 ## Qui utilise le réseau
 
@@ -56,6 +83,7 @@ demande, et retirés après 10 s sans demande.
 | Confirmer un autre filtre que celui affiché | la confirmation porte son numéro |
 | Faille dans le service | seulement `CAP_BPF`, `CAP_NET_ADMIN` et `CAP_PERFMON`, sans retour possible |
 | Programme XDP d'un autre logiciel | refus ; l'accroche utilisée ne peut pas le remplacer |
+| Programme tcx d'un autre logiciel | il reste en place ; celui de NetScope s'ajoute avant lui |
 | Paquet mal formé | il passe : le filtre ne coupe que ce qui est demandé |
 
 ## Limites
@@ -67,7 +95,10 @@ demande, et retirés après 10 s sans demande.
 - Le service garde l'uid 0 : il ne peut plus ignorer les droits des fichiers, mais ceux de
   root lui restent ouverts. À traiter avec l'unité systemd.
 - Une adresse source se falsifie : bloquer une adresse n'authentifie personne.
-- Une adresse vue à travers un tunnel (VPN, PPPoE) n'est pas reconnue.
+- Une adresse vue à travers un tunnel (VPN, PPPoE) n'est pas reconnue, et la carte d'un VPN
+  n'est pas filtrable : Ethernet et Wi-Fi seulement.
+- Les fragments d'un paquet, après le premier, n'ont pas de port : un filtre de port les laisse
+  passer.
 - XDP générique (`eno1`) : le paquet est refusé après le pilote. Même résultat, plus de
   processeur par paquet ; le coût sur `eno1` n'a pas été mesuré.
 

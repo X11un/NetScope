@@ -29,11 +29,11 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - `netscope`, l'interface, n'a aucun privilège. `netscoped`, le service, garde le minimum
   de capacités, reçoit des demandes précises par socket Unix et vérifie leur auteur.
 - Tout passe par l'écran interactif : pas de commandes sans écran ni de `--json`, sauf
-  `secours`, et `bloquer` tant que la page Filtres ne sait pas créer un filtre.
+  `secours`.
 - Sans le service, Débit, Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
-  programmes : fexit. Sortie : tcx. Programmes :
-  cgroup. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
+  programmes : fexit. Sortie : tcx. Blocage d'un programme : BPF LSM, par le chemin du
+  fichier exécuté. `r8169` (`eno1`) n'a pas de XDP natif : mode générique.
 - Peu de dépendances, version et documentation vérifiées avant usage. `unsafe` refusé par
   défaut, expliqué s'il est nécessaire.
 
