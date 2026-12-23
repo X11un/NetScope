@@ -644,4 +644,17 @@ mod tests {
         press(&mut app, 'e');
         assert!(matches!(app.request, Some(Request::ForgetHistory {})));
     }
+
+    #[test]
+    fn the_way_to_the_internet_is_shown_at_every_width() {
+        let mut app = app(1);
+        app.page = 3;
+        app.network = network::tests::with(2);
+        for width in [60, 80, 103, 104, 160] {
+            let text = screen(&app, width, 40);
+            for expected in ["Vers Internet", "Passerelle", "Cartes", "Routes"] {
+                assert!(text.contains(expected), "{width} {expected}\n{text}");
+            }
+        }
+    }
 }

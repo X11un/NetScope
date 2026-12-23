@@ -10,8 +10,8 @@ use crate::probe::{self, Dns};
 use crate::route;
 
 /// Two operators, so that a failure of one is not taken for ours.
-const TARGETS_V4: [&str; 2] = ["1.1.1.1", "9.9.9.9"];
-const TARGETS_V6: [&str; 2] = ["2606:4700:4700::1111", "2620:fe::fe"];
+pub const TARGETS_V4: [&str; 2] = ["1.1.1.1", "9.9.9.9"];
+pub const TARGETS_V6: [&str; 2] = ["2606:4700:4700::1111", "2620:fe::fe"];
 /// Told on the page.
 pub const CONTACTED: &str = "Cloudflare (1.1.1.1) et Quad9 (9.9.9.9)";
 const HTTPS: u16 = 443;

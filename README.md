@@ -43,7 +43,8 @@ Sans installation, `./target/release/netscope` suffit pour les pages Accueil, R�
 Diagnostic.
 
 Tant qu'elle est affichée, la page Diagnostic contacte toutes les 10 s Cloudflare (1.1.1.1),
-Quad9 (9.9.9.9) et votre serveur DNS. Rien d'autre dans NetScope ne contacte Internet.
+Quad9 (9.9.9.9) et votre serveur DNS. La page Réseau demande votre adresse publique à Cloudflare,
+une fois par minute. Rien d'autre dans NetScope ne contacte Internet.
 
 Compiler demande `clang` et les en-têtes de libelf et de zlib. Tests : `cargo test`, sans root.
 Fonctionnement, sécurité et limites : `docs/architecture.md`.

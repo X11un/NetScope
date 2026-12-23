@@ -111,28 +111,56 @@ fn answer_code(question: &[u8], bytes: &[u8]) -> Option<u8> {
 }
 
 /// `server` is an address, maybe followed by % and a card.
+fn ask<T>(server: &str, question: &[u8], accept: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
+    let (address, card) = server.split_once('%').unwrap_or((server, ""));
+    let address: IpAddr = address.parse().ok()?;
+    let any = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
+    let socket = UdpSocket::bind(any).ok()?;
+    let index = card.parse().or_else(|_| netdevice::name_to_index(&socket, card)).unwrap_or(0);
+    // Connected: the kernel drops what does not come from the server.
+    socket.connect(place(address, DNS_PORT, index)).ok()?;
+    socket.send(question).ok()?;
+    wait_for(&socket, DNS_PATIENCE, accept)
+}
+
 pub fn dns(server: &str) -> Dns {
     const NO_ERROR: u8 = 0;
     /// "This name does not exist": as expected, and the DNS works.
     const NO_SUCH_NAME: u8 = 3;
-    let ask = || {
-        let (address, card) = server.split_once('%').unwrap_or((server, ""));
-        let address: IpAddr = address.parse().ok()?;
-        let any = if address.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" };
-        let socket = UdpSocket::bind(any).ok()?;
-        let index = card.parse().or_else(|_| netdevice::name_to_index(&socket, card)).unwrap_or(0);
-        // Connected: the kernel drops what does not come from the server.
-        socket.connect(place(address, DNS_PORT, index)).ok()?;
-        let question = question(RandomState::new().build_hasher().finish());
-        let start = Instant::now();
-        socket.send(&question).ok()?;
-        let code = wait_for(&socket, DNS_PATIENCE, |bytes| answer_code(&question, bytes))?;
-        Some(match code {
-            NO_ERROR | NO_SUCH_NAME => Dns::Answers(start.elapsed()),
-            code => Dns::Fails(code),
-        })
-    };
-    ask().unwrap_or(Dns::Silent)
+    let question = question(RandomState::new().build_hasher().finish());
+    let start = Instant::now();
+    match ask(server, &question, |bytes| answer_code(&question, bytes)) {
+        None => Dns::Silent,
+        Some(NO_ERROR | NO_SUCH_NAME) => Dns::Answers(start.elapsed()),
+        Some(code) => Dns::Fails(code),
+    }
+}
+
+/// The address from which Cloudflare sees a question come: the one of the box
+/// in IPv4, nearly always. `server` must be one of theirs.
+pub fn public_address(server: &str) -> Option<IpAddr> {
+    let number = RandomState::new().build_hasher().finish();
+    let [a, b, ..] = number.to_be_bytes();
+    let mut question = vec![a, b, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    // Type TXT, class CHAOS: about the server itself, not the Internet.
+    question.extend(b"\x06whoami\x0acloudflare\0\0\x10\0\x03");
+    ask(server, &question, |bytes| address_in(&question, bytes))
+}
+
+/// The address written in the first answer. Anything else is refused.
+fn address_in(question: &[u8], bytes: &[u8]) -> Option<IpAddr> {
+    answer_code(question, bytes).filter(|&code| code == 0)?;
+    let mut rest = bytes.get(question.len()..)?;
+    if bytes.get(DNS_HEADER..question.len())? != &question[DNS_HEADER..] {
+        return None;
+    }
+    // The name: a pointer to the question, or the same again.
+    let name = &question[DNS_HEADER..question.len() - 4];
+    rest = rest.strip_prefix(&[0xc0, 12]).or_else(|| rest.strip_prefix(name))?;
+    rest = rest.strip_prefix(&[0, 16, 0, 3])?;
+    // Then a time to live, the size of the data and the size of the text.
+    let length = usize::from(*rest.get(6)?);
+    std::str::from_utf8(rest.get(7..7 + length)?).ok()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -154,5 +182,27 @@ mod tests {
         answer[0] ^= 1;
         assert_eq!(answer_code(&asked, &answer), None);
         assert_eq!(answer_code(&asked, &[]), None);
+    }
+
+    #[test]
+    fn a_public_address_is_read_only_from_a_whole_answer() {
+        let mut asked = vec![7, 8, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        asked.extend(b"\x01a\0\0\x10\0\x03");
+        let answer = |text: &str| {
+            let mut bytes = asked.clone();
+            bytes[2..4].copy_from_slice(&[0x81, 0x80]);
+            bytes.extend([0xc0, 12, 0, 16, 0, 3, 0, 0, 0, 0, 0]);
+            let length = u8::try_from(text.len()).unwrap();
+            bytes.extend([length + 1, length]);
+            bytes.extend(text.as_bytes());
+            bytes
+        };
+        let good = answer("192.0.2.7");
+        assert_eq!(address_in(&asked, &good), "192.0.2.7".parse().ok());
+        assert_eq!(address_in(&asked, &answer("2001:db8::1")), "2001:db8::1".parse().ok());
+        assert_eq!(address_in(&asked, &answer("\x1b[2J")), None);
+        for length in 0..good.len() {
+            assert_eq!(address_in(&asked, &good[..length]), None);
+        }
     }
 }

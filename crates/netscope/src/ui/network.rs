@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs;
+use std::net::IpAddr;
+use std::thread;
 use std::time::Duration;
 
 use ratatui::Frame;
@@ -10,14 +12,19 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, panel, split, text_panel, title};
+use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, WIDE, panel, split, text_panel, title};
+use crate::diagnosis::{TARGETS_V4, TARGETS_V6};
 use crate::link::{self, Link, State};
+use crate::probe::public_address;
 use crate::route::{self, Address, MAIN_TABLE, Note, Route};
 use crate::task::Task;
 use crate::text::escape;
 
 const PERIOD: Duration = Duration::from_secs(2);
 const FRESH: Duration = Duration::from_secs(5);
+/// It goes out to the Internet: rarely, and only while the page is shown.
+const PUBLIC_PERIOD: Duration = Duration::from_secs(60);
+const PUBLIC_FRESH: Duration = Duration::from_secs(70);
 
 struct Card {
     link: Link,
@@ -69,9 +76,22 @@ fn read() -> Result<Snapshot, String> {
     })
 }
 
+/// In IPv4, then in IPv6.
+type Public = [Option<IpAddr>; 2];
+
+fn read_public() -> Public {
+    thread::scope(|scope| {
+        // The first of each is Cloudflare, which answers this question.
+        [TARGETS_V4[0], TARGETS_V6[0]]
+            .map(|server| scope.spawn(move || public_address(server)))
+            .map(|asked| asked.join().ok().flatten())
+    })
+}
+
 #[derive(Default)]
 pub struct View {
     task: Task<Result<Snapshot, String>>,
+    public: Task<Public>,
     first: usize,
     /// The first line when the end of the list is shown, set by drawing.
     last_first: Cell<usize>,
@@ -83,7 +103,10 @@ impl View {
         if shown && self.task.is_older(PERIOD) {
             self.task.start(read);
         }
-        changed
+        if shown && self.public.is_older(PUBLIC_PERIOD) {
+            self.public.start(read_public);
+        }
+        self.public.poll() || changed
     }
 
     pub fn scroll(&mut self, down: bool) {
@@ -118,7 +141,10 @@ impl View {
         let rest = if notes.is_empty() { area } else { text_panel(target, area, "Réseau", notes) };
         let Some(snapshot) = snapshot else { return };
         let names = names(snapshot);
-        let access = access(snapshot, &names);
+        let mut access = access(snapshot, &names);
+        // An old answer may be the one of another network.
+        let last = self.public.last.as_ref().filter(|(at, _)| at.elapsed() < PUBLIC_FRESH);
+        access.extend(public(last.map(|(_, public)| public), snapshot));
         let cards = cards(snapshot);
         let routes = routes(snapshot, &names);
         let (left, right) = split(rest, 0, 0);
@@ -127,6 +153,7 @@ impl View {
         };
         // Nothing is cut to make two columns.
         let right = right
+            .filter(|_| area.width >= WIDE)
             .filter(|right| fits(&cards, *right) && fits(&access, left) && fits(&routes, left));
         let Some(right) = right else {
             let mut all = access;
@@ -218,6 +245,24 @@ fn access(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
         lines.push(row(if i == 0 { "DNS" } else { "" }, server.clone(), more.into()));
     }
 
+    lines
+}
+
+fn public(public: Option<&Public>, snapshot: &Snapshot) -> Vec<Line<'static>> {
+    const NAME: &str = "IP publique";
+    let Some(public) = public else {
+        return vec![row(NAME, "…".into(), String::new())];
+    };
+    let mut lines = Vec::new();
+    for address in public.iter().flatten() {
+        let mine = snapshot.addresses.iter().any(|known| known.address == *address);
+        let whose = if mine { "  cette machine" } else { "  de la box ou d'un VPN" };
+        let name = if lines.is_empty() { NAME } else { "" };
+        lines.push(row(name, address.to_string(), whose.into()));
+    }
+    if lines.is_empty() {
+        lines.push(row(NAME, "inconnue".into(), "  Cloudflare ne répond pas".into()));
+    }
     lines
 }
 
