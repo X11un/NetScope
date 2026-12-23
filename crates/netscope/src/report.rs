@@ -8,7 +8,8 @@ use netscope_proto::{Request, State as FilterState, Status};
 use serde::Serialize;
 
 use crate::link::{self, State};
-use crate::service::{Failure, ask, describe, describe_count, describe_mode};
+use crate::programs::{Activity, Program};
+use crate::service::{Failure, ask, ask_programs, describe, describe_count, describe_mode};
 use crate::text::{Unit, escape, rate, size};
 use crate::traffic::Traffic;
 
@@ -142,4 +143,54 @@ pub fn rescue() -> io::Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[derive(Serialize)]
+struct ProgramsReport<'a> {
+    /// False if some traffic is missing.
+    complete: bool,
+    programs: &'a [Program],
+}
+
+/// Measures during one second. Returns whether the result is complete.
+pub fn programs(json: bool) -> io::Result<bool> {
+    let mut activity = Activity::default();
+    activity.update(ask_programs().map_err(|failure| failed(&failure))?);
+    sleep(Duration::from_secs(1));
+    activity.update(ask_programs().map_err(|failure| failed(&failure))?);
+
+    let mut out = Vec::new();
+    if json {
+        let report = ProgramsReport { complete: activity.complete, programs: &activity.programs };
+        serde_json::to_writer_pretty(&mut out, &report)?;
+        writeln!(out)?;
+    } else if activity.programs.is_empty() {
+        writeln!(out, "Aucun programme n'a utilisé le réseau pendant la mesure.")?;
+    } else {
+        let show =
+            |value: Option<f64>| value.map_or_else(|| "—".into(), |value| rate(value, Unit::Bytes));
+        writeln!(out, "{:<44} {:>11} {:>11}", "PROGRAMME", "RÉCEPTION", "ENVOI")?;
+        for program in &activity.programs {
+            let volume = &program.volume;
+            writeln!(
+                out,
+                "{:<44} {:>11} {:>11}",
+                program.identity.label(),
+                show(volume.received_bytes_per_second),
+                show(volume.sent_bytes_per_second)
+            )?;
+            for exchange in &program.peers {
+                let volume = &exchange.volume;
+                writeln!(
+                    out,
+                    "  {:<42} {:>11} {:>11}",
+                    format!("{} port {}", exchange.peer.address, exchange.peer.port),
+                    show(volume.received_bytes_per_second),
+                    show(volume.sent_bytes_per_second)
+                )?;
+            }
+        }
+    }
+    io::stdout().write_all(&out)?;
+    Ok(activity.complete)
 }

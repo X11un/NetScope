@@ -9,7 +9,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::theme::{DIM, FRAME_WIDTH, GOOD, STRONG, WARNING, frame};
-use crate::service::{Answer, Failure, describe, describe_count, describe_mode};
+use crate::service::{Failure, describe, describe_count, describe_mode};
 use crate::text::escape;
 
 const REFUSAL_TIME: Duration = Duration::from_secs(5);
@@ -23,13 +23,13 @@ pub struct Filters {
 }
 
 impl Filters {
-    pub fn receive(&mut self, answer: Answer) {
-        if answer.asked {
+    pub fn receive(&mut self, asked: bool, result: Result<Status, Failure>) {
+        if asked {
             self.refusal = None;
         }
-        match answer.result {
+        match result {
             // Refused, but the filter is still what it was.
-            Err(failure @ Failure::Refused(_)) if answer.asked => {
+            Err(failure @ Failure::Refused(_)) if asked => {
                 self.refusal = Some((Instant::now(), failure));
             }
             result => self.last = Some(result),
@@ -145,7 +145,7 @@ pub mod tests {
         };
         let mut filters = Filters::default();
         let result = Ok(Status { filter: Some(filter) });
-        filters.receive(Answer { asked: false, result });
+        filters.receive(false, result);
         filters
     }
 
@@ -164,9 +164,9 @@ pub mod tests {
     fn a_lost_service_hides_the_old_state_but_a_refusal_does_not() {
         let mut filters = with(State::Confirmed);
         let refused = Err(Failure::Refused(Refusal::FilterAlreadyOn));
-        filters.receive(Answer { asked: true, result: refused });
+        filters.receive(true, refused);
         assert!(filters.filter().is_some());
-        filters.receive(Answer { asked: false, result: Err(Failure::Absent) });
+        filters.receive(false, Err(Failure::Absent));
         assert!(filters.filter().is_none());
     }
 }

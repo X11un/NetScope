@@ -7,6 +7,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType};
 
+use crate::text::{Unit, rate};
+
 pub const GOOD: Style = Style::new().fg(Color::Green);
 pub const WARNING: Style = Style::new().fg(Color::Indexed(208));
 /// Secondary text, borders and axes.
@@ -61,4 +63,24 @@ pub fn frame<'a>(title: Vec<Span<'a>>) -> Block<'a> {
     line.extend(title);
     line.push(Span::raw(" "));
     Block::bordered().border_type(BorderType::Rounded).border_style(DIM).title(Line::from(line))
+}
+
+/// Both rates of a line: "  ↓ 88,3 ko/s  ↑ 1,0 ko/s". None is not zero.
+pub fn amount(received: Option<f64>, sent: Option<f64>, unit: Unit) -> [Span<'static>; 2] {
+    let wide = unit.rate_width();
+    [(&RECEIVED, received), (&SENT, sent)].map(|(way, value)| {
+        let style = if value.is_some_and(|rate| rate > 0.0) { way.text } else { DIM };
+        let text = value.map_or_else(|| "—".into(), |value| rate(value, unit));
+        Span::styled(format!("  {} {text:>wide$}", way.arrow), style)
+    })
+}
+
+/// Which items of a long list to show in `height` lines, so that the selected
+/// one is visible, and how many are hidden. If some are, one line is kept to
+/// tell it.
+pub fn window(total: usize, selected: usize, height: usize) -> (std::ops::Range<usize>, usize) {
+    let room = if total > height && height >= 2 { height - 1 } else { height };
+    let first = (selected + 1).saturating_sub(room).min(total);
+    let last = first.saturating_add(room).min(total);
+    (first..last, total - (last - first))
 }

@@ -6,12 +6,16 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use netscope_proto::{Cause, MAX_LINE, Mode, Refusal, Request, Response, SOCKET, State, Status};
+use netscope_proto::{
+    Cause, MAX_ANSWER, Mode, Programs, Refusal, Request, Response, SOCKET, State, Status,
+};
 
 const PATIENCE: Duration = Duration::from_secs(1);
 const PERIOD: Duration = Duration::from_millis(500);
+/// A little less than a second, reached at every second `PERIOD`.
+const PROGRAMS_PERIOD: Duration = Duration::from_millis(900);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
@@ -31,7 +35,9 @@ impl fmt::Display for Failure {
             }
             Self::Refused(refusal) => match refusal {
                 Refusal::NotAllowed => "le service refuse les demandes de cet utilisateur",
-                Refusal::BadRequest => "le service n'a pas compris : versions différentes ?",
+                Refusal::BadRequest => {
+                    "le service n'a pas compris : c'est peut-être une ancienne version, à relancer"
+                }
                 Refusal::BadAddress => "cette adresse ne peut pas être bloquée",
                 Refusal::UnknownCard => "carte réseau inconnue",
                 Refusal::CardInUse => {
@@ -45,7 +51,24 @@ impl fmt::Display for Failure {
     }
 }
 
+/// Asks about the filter.
 pub fn ask(request: &Request) -> Result<Status, Failure> {
+    match exchange(request)? {
+        Response::Status(status) => Ok(status),
+        Response::Refused(refusal) => Err(Failure::Refused(refusal)),
+        Response::Programs(_) => Err(Failure::Refused(Refusal::BadRequest)),
+    }
+}
+
+pub fn ask_programs() -> Result<Programs, Failure> {
+    match exchange(&Request::Programs {})? {
+        Response::Programs(programs) => Ok(programs),
+        Response::Refused(refusal) => Err(Failure::Refused(refusal)),
+        Response::Status(_) => Err(Failure::Refused(Refusal::BadRequest)),
+    }
+}
+
+fn exchange(request: &Request) -> Result<Response, Failure> {
     let path = std::env::var_os("NETSCOPE_SOCKET").map_or_else(|| SOCKET.into(), PathBuf::from);
     let mut stream = UnixStream::connect(path).map_err(|error| match error.kind() {
         ErrorKind::NotFound | ErrorKind::ConnectionRefused => Failure::Absent,
@@ -59,21 +82,20 @@ pub fn ask(request: &Request) -> Result<Status, Failure> {
         // A refusal can come before the request is read: look for it anyway.
         _ = stream.write_all(&line);
         let mut answer = Vec::new();
-        let limit = MAX_LINE.try_into().unwrap_or(u64::MAX);
+        let limit = MAX_ANSWER.try_into().unwrap_or(u64::MAX);
         BufReader::new(&stream).take(limit).read_until(b'\n', &mut answer)?;
         Ok::<Response, std::io::Error>(serde_json::from_slice(&answer)?)
     };
-    match exchange() {
-        Ok(Response::Status(status)) => Ok(status),
-        Ok(Response::Refused(refusal)) => Err(Failure::Refused(refusal)),
-        Err(_) => Err(Failure::Silent),
-    }
+    exchange().map_err(|_| Failure::Silent)
 }
 
-/// What a request gave. `asked` is false for the periodic reading.
-pub struct Answer {
-    pub asked: bool,
-    pub result: Result<Status, Failure>,
+pub enum Answer {
+    /// `asked` is false for the periodic reading.
+    Filter {
+        asked: bool,
+        result: Result<Status, Failure>,
+    },
+    Programs(Result<Programs, Failure>),
 }
 
 /// Asks from its own thread, so that a slow service never freezes the screen.
@@ -87,14 +109,21 @@ impl Worker {
         let (requests, wanted) = channel();
         let (answered, answers) = channel();
         thread::Builder::new().name("service".into()).spawn(move || {
+            let mut programs_at = Instant::now();
             loop {
                 let (asked, request) = match wanted.recv_timeout(PERIOD) {
                     Ok(request) => (true, request),
                     Err(RecvTimeoutError::Timeout) => (false, Request::Status {}),
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
-                if answered.send(Answer { asked, result: ask(&request) }).is_err() {
+                if answered.send(Answer::Filter { asked, result: ask(&request) }).is_err() {
                     return;
+                }
+                if Instant::now() >= programs_at {
+                    programs_at = Instant::now() + PROGRAMS_PERIOD;
+                    if answered.send(Answer::Programs(ask_programs())).is_err() {
+                        return;
+                    }
                 }
             }
         })?;

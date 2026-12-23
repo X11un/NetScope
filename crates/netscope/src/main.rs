@@ -2,6 +2,7 @@
 
 mod link;
 mod netlink;
+mod programs;
 mod report;
 mod service;
 mod text;
@@ -21,6 +22,7 @@ Utilisation : netscope [COMMANDE]
   (rien)            écran interactif
   debit [--json]    débit de chaque carte, mesuré pendant une seconde
 
+  programmes [--json]        qui utilise le réseau, mesuré pendant une seconde
   filtre [--json]            état du filtre
   bloquer ADRESSE CARTE      ne plus recevoir de cette adresse, à l'essai 15 s
   confirmer                  garder le filtre à l'essai
@@ -39,6 +41,8 @@ fn main() -> ExitCode {
         Some([]) => ui::run().map(|()| true),
         Some(["debit"]) => report::rates(false),
         Some(["debit", "--json"]) => report::rates(true),
+        Some(["programmes"]) => report::programs(false),
+        Some(["programmes", "--json"]) => report::programs(true),
         Some(["filtre"]) => report::filter(&Request::Status {}, false),
         Some(["filtre", "--json"]) => report::filter(&Request::Status {}, true),
         Some(["bloquer", address, card]) => match address.parse() {
@@ -61,7 +65,7 @@ fn main() -> ExitCode {
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => {
-            eprintln!("netscope : liste incomplète, une carte peut manquer");
+            eprintln!("netscope : liste incomplète, il manque des éléments");
             ExitCode::from(3)
         }
         Err(error) => {

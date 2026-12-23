@@ -1,6 +1,7 @@
 //! The interactive screen.
 
 mod filters;
+mod programs;
 mod rates;
 mod theme;
 
@@ -17,7 +18,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
 use crate::link;
-use crate::service::Worker;
+use crate::service::{Answer, Worker};
 use crate::text::Unit;
 use crate::traffic::Traffic;
 use filters::Filters;
@@ -54,6 +55,7 @@ struct App {
     selected: Option<u32>,
     unit: Unit,
     filters: Filters,
+    programs: programs::View,
     /// To send to the service.
     request: Option<Request>,
     failure: Option<(Instant, String)>,
@@ -68,6 +70,7 @@ impl App {
             selected: None,
             unit: Unit::default(),
             filters: Filters::default(),
+            programs: programs::View::default(),
             request: None,
             failure: None,
             complete: true,
@@ -123,6 +126,8 @@ impl App {
                 self.page = (self.page + PAGES.len() - 1) % PAGES.len();
             }
             KeyCode::Up if PAGES[self.page].0 == Page::Rates => self.select(false),
+            KeyCode::Up if PAGES[self.page].0 == Page::Programs => self.programs.select(false),
+            KeyCode::Down if PAGES[self.page].0 == Page::Programs => self.programs.select(true),
             KeyCode::Down if PAGES[self.page].0 == Page::Rates => self.select(true),
             KeyCode::Char(typed) => {
                 let digit = typed.to_digit(10).and_then(|n| usize::try_from(n).ok());
@@ -159,7 +164,7 @@ impl App {
                     stale: self.failure.is_some(),
                 },
             ),
-            Page::Programs => coming(frame, body, "Programmes", 3),
+            Page::Programs => self.programs.draw(frame, body, self.unit),
             Page::Filters => self.filters.draw(frame, body),
             Page::Network => coming(frame, body, "Réseau", 5),
             Page::Diagnostic => coming(frame, body, "Diagnostic", 5),
@@ -202,12 +207,17 @@ impl App {
             return Line::styled(" ▲ Liste incomplète : une carte peut manquer", WARNING);
         }
         let mut keys = vec![("←→", "page"), ("q", "quitter")];
-        if PAGES[self.page].0 == Page::Rates {
+        let what = match PAGES[self.page].0 {
+            Page::Rates => Some("carte"),
+            Page::Programs => Some("programme"),
+            _ => None,
+        };
+        if let Some(what) = what {
             let other = match self.unit {
                 Unit::Bytes => "en bits",
                 Unit::Bits => "en octets",
             };
-            keys.splice(0..0, [("↑↓", "carte"), ("u", other)]);
+            keys.splice(0..0, [("↑↓", what), ("u", other)]);
         }
         if PAGES[self.page].0 == Page::Filters {
             keys.splice(0..0, self.filters.keys());
@@ -275,7 +285,10 @@ pub fn run() -> io::Result<()> {
             next = if now - next < PERIOD / 2 { next + PERIOD } else { now + PERIOD };
         }
         while let Ok(answer) = service.answers.try_recv() {
-            app.filters.receive(answer);
+            match answer {
+                Answer::Filter { asked, result } => app.filters.receive(asked, result),
+                Answer::Programs(result) => app.programs.receive(result),
+            }
             changed = true;
         }
         if changed {
@@ -342,6 +355,7 @@ mod tests {
                             1 => filters::tests::with(State::Trial { milliseconds_left: 7_000 }),
                             _ => filters::tests::with(State::Confirmed),
                         };
+                        app.programs = programs::tests::with(cards);
                         app.unit = if cards == 1 { Unit::Bits } else { Unit::Bytes };
                         for (width, height) in (1..100).flat_map(|w| (1..35).map(move |h| (w, h))) {
                             screen(&app, width, height);

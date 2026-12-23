@@ -6,7 +6,9 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::theme::{DIM, GOOD, GRAPH_ROWS, RECEIVED, SENT, STRONG, WARNING, Way, frame};
+use super::theme::{
+    DIM, GOOD, GRAPH_ROWS, RECEIVED, SENT, STRONG, WARNING, Way, amount, frame, window,
+};
 use crate::link::{Link, State};
 use crate::text::{Unit, rate, shorten, size};
 use crate::traffic::{Card, HISTORY, Rates};
@@ -190,23 +192,12 @@ fn totals(link: &Link, columns: usize) -> Line<'static> {
 }
 
 fn draw_list(target: &mut Frame, area: Rect, view: &View) {
-    let total = view.cards.len();
-    let mut height = usize::from(area.height);
+    let height = usize::from(area.height);
+    let (shown, hidden) = window(view.cards.len(), view.selected, height);
+    let mut lines: Vec<Line> =
+        shown.map(|i| list_line(&view.cards[i], i == view.selected, view)).collect();
     // Cards that do not fit are counted on the last line, never just dropped.
-    if total > height && height >= 2 {
-        height -= 1;
-    }
-    let first = (view.selected + 1).saturating_sub(height);
-    let mut lines: Vec<Line> = view
-        .cards
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(height)
-        .map(|(position, card)| list_line(card, position == view.selected, view))
-        .collect();
-    if lines.len() < total {
-        let hidden = total - lines.len();
+    if hidden > 0 {
         let plural = if hidden > 1 { "s" } else { "" };
         lines.push(Line::styled(format!("   … {hidden} autre{plural} carte{plural}"), DIM));
     }
@@ -215,7 +206,6 @@ fn draw_list(target: &mut Frame, area: Rect, view: &View) {
 
 fn list_line(card: &Card, selected: bool, view: &View) -> Line<'static> {
     let &View { unit, stale, .. } = view;
-    let wide = unit.rate_width();
     let (text, dot) = state(&card.link);
     let name = shorten(&card.link.name, NAME_WIDTH);
     let mut spans = vec![
@@ -223,12 +213,8 @@ fn list_line(card: &Card, selected: bool, view: &View) -> Line<'static> {
         Span::styled("● ", if stale { DIM } else { dot }),
         Span::styled(format!("{name:<NAME_WIDTH$}"), if selected { STRONG } else { Style::new() }),
     ];
-    for (way, rates) in [(&RECEIVED, &card.received), (&SENT, &card.sent)] {
-        let current = if stale { None } else { rates.current() };
-        let style = if current.is_some_and(|rate| rate > 0.0) { way.text } else { DIM };
-        let value = current.map_or_else(|| "—".into(), |value| rate(value, unit));
-        spans.push(Span::styled(format!("  {} {value:>wide$}", way.arrow), style));
-    }
+    let current = |rates: &Rates| if stale { None } else { rates.current() };
+    spans.extend(amount(current(&card.received), current(&card.sent), unit));
     if card.link.state != State::Connected {
         spans.push(Span::styled(format!("  {text}"), DIM));
     }
