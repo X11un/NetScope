@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{self, ErrorKind, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use netscope_proto::{FIRST_HUMAN, PortOwner};
+use netscope_proto::{FIRST_HUMAN, MAX_PORTS, PortOwner};
 
 use crate::programs::{Identity, Owner};
 use crate::service::{Failure, ask_ports};
@@ -52,6 +52,8 @@ pub struct Report {
     pub ports: Vec<Port>,
     /// Why programs are missing.
     pub failure: Option<Failure>,
+    /// Whether the service could name every holder.
+    pub all_named: bool,
     pub complete: bool,
 }
 
@@ -153,16 +155,20 @@ fn path(process: u32) -> Option<String> {
 /// Sockets of one program, on one port, with the same reach are one line.
 fn group(sockets: &[Socket], owners: &[PortOwner], temporary: (u16, u16)) -> Vec<Port> {
     let mut by_inode: HashMap<u64, Vec<&PortOwner>> = HashMap::new();
-    let mut by_place: HashMap<(bool, IpAddr, u16), Vec<&PortOwner>> = HashMap::new();
+    let mut by_place: HashMap<(IpAddr, u16), Vec<&PortOwner>> = HashMap::new();
     for owner in owners {
         by_inode.entry(owner.inode).or_default().push(owner);
-        by_place.entry((owner.udp, owner.address, owner.port)).or_default().push(owner);
+        if !owner.udp {
+            by_place.entry((owner.address, owner.port)).or_default().push(owner);
+        }
     }
     let mut ports: BTreeMap<_, Port> = BTreeMap::new();
     for socket in sockets {
         // MPTCP has a second socket, that no process holds, on the same port.
-        let place = (socket.udp, socket.address, socket.port);
-        let holders = by_inode.get(&socket.inode).or_else(|| by_place.get(&place));
+        // In UDP, several programs share a port: the place would name a wrong one.
+        let place = (socket.address, socket.port);
+        let same_place = || if socket.udp { None } else { by_place.get(&place) };
+        let holders = by_inode.get(&socket.inode).or_else(same_place);
         let holders = holders.map_or(&[][..], Vec::as_slice);
         let program = holders.first().map(|owner| identity(owner));
         let reach = reach(socket.address);
@@ -203,7 +209,7 @@ pub fn read() -> io::Result<Report> {
     for port in &mut ports {
         port.path = port.processes.first().and_then(|&process| path(process));
     }
-    Ok(Report { ports, failure, complete })
+    Ok(Report { ports, failure, all_named: owners.len() < MAX_PORTS, complete })
 }
 
 #[cfg(test)]
@@ -264,6 +270,16 @@ pub mod tests {
         assert_eq!(ports[0].processes, [122]);
         assert_eq!(ports[1].reach, reach("fe80::5054:ff:b1b2:b3b4".parse().unwrap()));
         assert!(ports[2].temporary && ports[3].reach == Reach::Machine);
+    }
+
+    #[test]
+    fn a_shared_udp_port_is_not_given_to_another_program() {
+        let sockets: Vec<Socket> = waiting(UDP, true).collect();
+        let mut other = owner(9, "avahi", "0.0.0.0", 0xa3f7);
+        other.udp = true;
+        assert_eq!(group(&sockets, &[other.clone()], (1, 2))[0].program, None);
+        other.inode = 8;
+        assert!(group(&sockets, &[other], (1, 2))[0].program.is_some());
     }
 
     #[test]

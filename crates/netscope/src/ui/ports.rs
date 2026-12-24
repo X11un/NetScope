@@ -112,6 +112,10 @@ impl View {
         if let Some(failure) = &report.failure {
             notes.push(Line::styled(format!("▲ Programmes inconnus : {failure}."), WARNING));
         }
+        if !report.all_named {
+            let text = "▲ Trop de programmes : certains sont affichés comme inconnus";
+            notes.push(Line::styled(text, WARNING));
+        }
         if !report.complete {
             notes.push(Line::styled("▲ Liste incomplète : trop de ports", WARNING));
         }
@@ -216,7 +220,12 @@ pub mod tests {
         let mut view = View::default();
         if count > 0 {
             let failure = (count > 1).then_some(Failure::Absent);
-            let report = Report { ports: ports::tests::ports(), failure, complete: count == 1 };
+            let report = Report {
+                ports: ports::tests::ports(),
+                failure,
+                all_named: count == 1,
+                complete: count == 1,
+            };
             view.task.last = Some((Instant::now(), Ok(report)));
         }
         view

@@ -110,7 +110,7 @@ toutes les 2 s, quand cette vue est affichée.
 - Le chemin complet n'est connu que pour les programmes de l'utilisateur ; sinon, le nom du
   fichier.
 - Les conteneurs ont leurs propres ports, qui n'apparaissent pas.
-- 2048 ports au plus ; au-delà, la liste est dite incomplète.
+- 2048 ports au plus, et autant de réponses du service ; au-delà, la page le dit.
 
 ### Un programme qui se cache
 
