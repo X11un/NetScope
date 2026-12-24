@@ -44,7 +44,7 @@ NetScope: what the network of this machine does.
 Usage: netscope [COMMAND]
 
   (none)                     interactive screen
-  secours                    rescue: turn every filter off
+  rescue                     turn every filter off
 
   --help            this help
   --version         version
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
     let words: Option<Vec<&str>> = arguments.iter().map(|word| word.to_str()).collect();
     let result = match words.as_deref() {
         Some([]) => ui::run(),
-        Some(["secours"]) => rescue::run(),
+        Some(["secours" | "rescue"]) => rescue::run(),
         Some(["--help" | "-h"]) => io::stdout().write_all(tr(FRENCH, ENGLISH).as_bytes()),
         Some(["--version"]) => {
             writeln!(io::stdout(), "netscope {}", env!("CARGO_PKG_VERSION"))

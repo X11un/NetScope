@@ -3,19 +3,26 @@
 # --release". scripts/uninstall.sh removes everything.
 set -eu
 cd "$(dirname "$0")/.."
-stop() { echo "install : $1" >&2; exit 1; }
+# In French for a French session, else in English.
+say() { case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in fr*) echo "$1" ;; *) echo "$2" ;; esac; }
+stop() { say "install : $1" "install: $2" >&2; exit 1; }
 
-[ "$(id -u)" = 0 ] || stop "à lancer avec sudo."
+[ "$(id -u)" = 0 ] || stop "à lancer avec sudo." "run it with sudo."
 user=${SUDO_UID:-}
 # From a root shell, sudo does not tell who the user is.
-[ $# = 0 ] || user=$(id -u -- "$1" 2>/dev/null) || stop "utilisateur inconnu : $1"
-[[ $user =~ ^[0-9]+$ ]] || stop "précisez qui commandera NetScope : scripts/install.sh UTILISATEUR"
+[ $# = 0 ] || user=$(id -u -- "$1" 2>/dev/null) || stop "utilisateur inconnu : $1" "unknown user: $1"
+[[ $user =~ ^[0-9]+$ ]] ||
+    stop "précisez qui commandera NetScope : scripts/install.sh UTILISATEUR" \
+        "tell who will command NetScope: scripts/install.sh USER"
 for name in netscope netscoped; do
-    [ -x "target/release/$name" ] || stop "lancez d'abord, sans sudo : cargo build --release"
+    [ -x "target/release/$name" ] ||
+        stop "lancez d'abord, sans sudo : cargo build --release" \
+            "first run, without sudo: cargo build --release"
 done
 unit=/etc/systemd/system/netscoped.service
 if ! systemctl is-active --quiet netscoped && pgrep -x netscoped >/dev/null; then
-    stop "un service lancé à la main tourne encore : arrêtez-le (Ctrl-C), puis recommencez."
+    stop "un service lancé à la main tourne encore : arrêtez-le (Ctrl-C), puis recommencez." \
+        "a service started by hand is still running: stop it (Ctrl-C), then try again."
 fi
 
 # "install" replaces the file: a program that runs keeps the old one.
@@ -36,9 +43,13 @@ for _ in $(seq 30); do
 done
 if [ ! -S /run/netscope/netscoped.sock ] || ! systemctl is-active --quiet netscoped; then
     journalctl -u netscoped -n 20 --no-pager >&2 || true
-    stop "le service ne démarre pas (journal ci-dessus). Pour tout retirer : sudo scripts/uninstall.sh"
+    stop "le service ne démarre pas (journal ci-dessus). Pour tout retirer : sudo scripts/uninstall.sh" \
+        "the service does not start (log above). To remove everything: sudo scripts/uninstall.sh"
 fi
-echo "NetScope est installé. Aucun filtre n'est actif."
-echo "  netscope                      l'écran, sans sudo"
-echo "  netscope secours              désactive tous les filtres"
-echo "  sudo scripts/uninstall.sh     retire tout"
+say "NetScope est installé. Aucun filtre n'est actif." "NetScope is installed. No filter is active."
+say "  netscope                      l'écran, sans sudo" \
+    "  netscope                      the screen, without sudo"
+say "  netscope secours              désactive tous les filtres" \
+    "  netscope rescue               turns every filter off"
+say "  sudo scripts/uninstall.sh     retire tout" \
+    "  sudo scripts/uninstall.sh     removes everything"

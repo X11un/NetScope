@@ -1,219 +1,222 @@
-# Architecture et sécurité
+# Architecture and security
 
-## Deux programmes
+*[Version française](architecture.fr.md)*
+
+## Two programs
 
 ```
-netscope (interface, aucun privilège) ──socket Unix──► netscoped (service)
-   │ rtnetlink : cartes et compteurs                       │ libbpf
-   ▼                                                       ▼
- noyau                                             XDP, tcx, LSM (filtres), fexit (programmes)
+netscope (interface, no privilege) ──Unix socket──► netscoped (service)
+   │ rtnetlink: cards and counters                      │ libbpf
+   ▼                                                    ▼
+ kernel                                       XDP, tcx, LSM (filters), fexit (programs)
 ```
 
-- `crates/netscope` : écran, en français ou en anglais (`lang.rs`), et commande de secours.
-  Marche sans le service pour le débit. Le journal du service, lui, reste en français.
-- `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
-  entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
-  `observer` compte par programme ; `server` tient le socket ;
-  `history` tient l'historique ; `capture` copie les trames ;
-  `names` apprend les noms des sites ; `ports` dit qui tient un port ouvert ;
-  `store` écrit les fichiers ; `privileges` abandonne les droits.
-- `crates/netscope-proto` : les messages. Une connexion, une demande, une réponse, en JSON. Seule
-  exception : après la réponse à une demande de capture, les trames suivent sur la connexion.
+- `crates/netscope`: the screen, in French or in English (`lang.rs`), and the rescue
+  command. It shows the traffic without the service. The log of the service is in French.
+- `crates/netscoped`: `engine` holds the rules (trial, confirmation, cancellation) without
+  any input or output; `kernel` puts the filters in place, with `traffic` (cards), `tables`
+  and `deny` (programs); `observer` counts by program; `server` holds the socket; `history`
+  keeps the history; `capture` copies frames; `names` learns the names of sites; `ports`
+  tells who holds an open port; `store` writes the files; `privileges` gives up rights.
+- `crates/netscope-proto`: the messages. One connection, one request, one answer, in JSON.
+  The only exception: after the answer to a capture request, the frames follow on the
+  connection.
 
-Les options (historique, trames, noms des sites, IP publique) sont gardées par le service, dans
-`/var/lib/netscope/options.json`, et éteintes au départ. Une installation plus ancienne, qui avait
-déjà un historique, le garde allumé.
+The options (history, frames, names of sites, public IP) are kept by the service in
+`/var/lib/netscope/options.json`, and are off at first. An older installation that already
+had a history keeps it on.
 
-libbpf-rs plutôt qu'Aya : l'eBPF est écrit en C, dont libbpf est la référence, et la crate
-contient ses sources.
+libbpf-rs rather than Aya: the eBPF is written in C, for which libbpf is the reference, and
+the crate contains its sources.
 
-## Les filtres
+## Filters
 
-| Ce qui est bloqué | Où |
+| What is blocked | Where |
 |---|---|
-| ce qui arrive sur une carte | XDP |
-| ce qui part d'une carte | tcx, à côté des programmes des autres logiciels |
-| tout le réseau d'un programme | BPF LSM : connexion, envoi et réception refusés |
+| what arrives on a card | XDP |
+| what leaves a card | tcx, next to the programs of other tools |
+| all network access of a program | BPF LSM: connecting, sending and receiving are refused |
 
-Pour une carte et un sens, un seul programme eBPF porte tous les filtres, un bit chacun. Un
-paquet demande deux recherches, quel que soit leur nombre (32 au plus). Ajouter un filtre
-charge un nouveau programme, qui remplace l'ancien d'un coup. En désactiver un change
-seulement un nombre dans une table : cela ne dépend d'aucun chargement.
+For one card and one direction, a single eBPF program carries every filter, one bit each. A
+packet takes two lookups, however many there are (32 at most). Adding a filter loads a new
+program, which replaces the old one at once. Turning one off only changes a number in a
+table: it does not depend on any loading.
 
-1. Un filtre activé est à l'essai 15 s. Sans confirmation, le service le retire. L'eBPF
-   vérifie aussi l'heure : même si le service est figé, le filtre cesse d'agir.
-2. Confirmé, il reste jusqu'à ce qu'on le désactive ou que le service s'arrête.
+1. A filter that is turned on is on trial for 15 s. Without a confirmation, the service
+   removes it. The eBPF checks the time too: even if the service is frozen, the filter
+   stops acting.
+2. Once confirmed, it stays until it is turned off or the service stops.
 
-Rien n'est épinglé dans le noyau : si le service meurt, le noyau retire tout. Les filtres
-confirmés sont écrits dans `/var/lib/netscope/filtres.json` ; au démarrage ils reviennent dans
-la liste, désactivés. Redémarrer est donc toujours un moyen de s'en sortir.
+Nothing is pinned in the kernel: if the service dies, the kernel removes everything.
+Confirmed filters are written to `/var/lib/netscope/filtres.json`; at startup they come back
+in the list, turned off. Restarting is therefore always a way out.
 
-Le port d'un filtre est celui de destination : un port de cette machine en entrée, de l'autre
-en sortie. Bloquer le ping ne bloque pas le reste d'ICMP, dont le réseau a besoin.
+The port of a filter is the destination port: a port of this machine for what arrives, of
+the other one for what leaves. Blocking ping does not block the rest of ICMP, which the
+network needs.
 
-**Secours :** `netscope secours`. Si le service ne répond plus :
+**Rescue:** `netscope rescue`. If the service no longer answers:
 `sudo pkill -KILL -x netscoped`.
 
-### Reconnaître un programme
+### Recognizing a program
 
-Par le chemin du fichier exécuté. Le blocage tient après une mise à jour du fichier et coupe
-aussi les connexions déjà ouvertes. Ce n'est pas une prison :
+By the path of the file it runs. The block survives an update of the file, and also cuts
+connections that are already open. It is not a prison:
 
-- une copie du fichier, ailleurs, n'est pas bloquée ;
-- bloquer un script bloque son interprète, donc tous les scripts de `python3`, par exemple ;
-- un autre programme lancé par le programme bloqué garde le réseau ;
-- la boucle locale reste permise : les noms sont encore résolus par `systemd-resolved`, et un
-  serveur mandataire local reste joignable ;
-- Flatpak et les conteneurs ont leurs propres chemins : `/app/bin/x` peut désigner deux
-  applications ;
-- seuls connexion, envoi et réception passent par ces contrôles : un chemin du noyau qui les
-  évite, comme `splice` en réception, n'a pas été essayé.
+- a copy of the file, elsewhere, is not blocked;
+- blocking a script blocks its interpreter, so every script of `python3`, for example;
+- another program started by the blocked one keeps the network;
+- the loopback stays allowed: names are still resolved by `systemd-resolved`, and a local
+  proxy can still be reached;
+- Flatpak and containers have their own paths: `/app/bin/x` can mean two applications;
+- only connecting, sending and receiving go through these checks: a path in the kernel that
+  avoids them, such as `splice` when receiving, has not been tried.
 
-## Qui utilise le réseau
+## Who uses the network
 
-Des programmes eBPF se placent à la sortie des fonctions réseau du noyau, appelées par le
-programme qui communique : c'est ce qui l'identifie, même si la connexion est plus ancienne que
-NetScope. Ils comptent des octets et ne lisent aucun contenu. Avec l'historique, ils
-restent chargés ; sans lui, ils le sont à la première demande et retirés après 10 s sans demande.
+eBPF programs sit at the exit of the network functions of the kernel, called by the program
+that communicates: this is what identifies it, even if the connection is older than
+NetScope. They count bytes and read no content. With the history, they stay loaded; without
+it, they are loaded at the first request and removed after 10 s without one.
 
-- Le total est inférieur à celui de la carte : sans les en-têtes ni les renvois.
-- Non comptés : la boucle locale, et ce que le noyau transmet lui-même (routage, machines
-  virtuelles, WireGuard).
-- Un programme choisit son nom ; le fichier exécuté est affiché s'il est différent.
-- Le port affiché est le plus petit des deux, presque toujours celui du service.
-- 8192 échanges suivis et 1024 envoyés au plus. Au-delà, la liste est dite incomplète.
+- The total is lower than the one of the card: no headers, no retransmissions.
+- Not counted: the loopback, and what the kernel forwards by itself (routing, virtual
+  machines, WireGuard).
+- A program chooses its name; the file it runs is shown when it differs.
+- The port shown is the smaller of the two, nearly always the one of the service.
+- At most 8192 exchanges are followed and 1024 sent. Beyond that, the list is said to be
+  incomplete.
 
-### Historique
+### History
 
-Toutes les 10 s, le service ajoute les nouveaux octets au total de l'heure (24 gardées) et du
-jour (30 gardés, en heure UTC) de chaque programme. Un programme, c'est un nom, un fichier et
-un type d'utilisateur. Ni adresse ni contenu. `/var/lib/netscope/historique.json` est écrit
-toutes les 5 minutes et à l'arrêt : une coupure de courant perd ces 5 minutes au plus.
+Every 10 s, the service adds the new bytes to the total of the hour (24 kept) and of the day
+(30 kept, in UTC) of each program. A program is a name, a file and a kind of user. No
+address, no content. `/var/lib/netscope/historique.json` is written every 5 minutes and at
+the stop: a power cut loses these 5 minutes at most.
 
-- 512 programmes au plus ; les suivants sont additionnés à part, et la page le dit. Un
-  programme qui change sans cesse de nom ne peut donc pas chasser les autres.
-- « nouveau » : premier usage depuis moins de 24 h. Rien n'est signalé le premier jour. Une
-  mise à jour qui change le chemin du fichier donne un nouveau programme.
-- Une horloge très en avance efface ce qui paraît alors trop vieux.
+- 512 programs at most; the next ones are added up apart, and the page says so. A program
+  that keeps changing its name therefore cannot push the others out.
+- "new": first used less than 24 h ago. Nothing is reported on the first day. An update that
+  changes the path of the file makes a new program.
+- A clock far in the future erases what then looks too old.
 
-Coût mesuré dans une machine virtuelle, entre deux réseaux virtuels : environ 0,7 µs de plus
-par envoi TCP de 1000 octets, et une différence proche du bruit par envoi de 64 Ko.
+Cost measured in a virtual machine, between two virtual networks: about 0.7 µs more for each
+TCP send of 1000 bytes, and a difference close to the noise for each send of 64 kB.
 
-### Ports ouverts
+### Open ports
 
-L'interface lit la liste dans `/proc/net`, sans privilège. Le service ajoute les programmes, avec
-un itérateur eBPF qui parcourt les fichiers ouverts : il ne tourne que pendant la lecture,
-toutes les 2 s, quand cette vue est affichée.
+The interface reads the list in `/proc/net`, without privilege. The service adds the
+programs, with an eBPF iterator that goes through open files: it only runs while it is read,
+every 2 s, when this view is shown.
 
-- « toutes les cartes » veut dire que le programme accepte tout le monde. Un pare-feu peut
-  l'empêcher : NetScope ne lit pas les règles de `firewalld`.
-- « programme inconnu » : service absent, port tenu par le noyau, ou programme déjà parti.
-- Le chemin complet n'est connu que pour les programmes de l'utilisateur ; sinon, le nom du
-  fichier.
-- Les conteneurs ont leurs propres ports, qui n'apparaissent pas.
-- 2048 ports au plus, et autant de réponses du service ; au-delà, la page le dit.
+- "all cards" means that the program accepts everyone. A firewall can prevent it: NetScope
+  does not read the rules of `firewalld`.
+- "unknown program": no service, a port held by the kernel, or a program already gone.
+- The full path is only known for the programs of the user; otherwise, the name of the file.
+- Containers have their own ports, which do not appear.
+- 2048 ports at most, and as many answers from the service; beyond that, the page says so.
 
-### Un programme qui se cache
+### A program that hides
 
-Dix façons discrètes d'envoyer des données ont été essayées ; chacune est vue, à l'octet
-près, et bloquée : faux nom, fichier effacé, `io_uring`, `sendfile`,
-processus éclair, MPTCP, kTLS, données dans des pings, protocole inconnu, trames directes.
+Ten discreet ways to send data were tried; each one is seen, to the byte, and blocked: false
+name, deleted file, `io_uring`, `sendfile`, very short process, MPTCP, kTLS, data in pings,
+unknown protocol, raw frames.
 
-Pour le reste, la page compare les octets des cartes à ceux des programmes. « Sans programme
-connu » signale un écart qui dure : machine virtuelle, partage de connexion, noyau, ou
-programme caché. Un écart de moins de 80 ko/s environ n'est pas signalé.
+For the rest, the page compares the bytes of the cards with those of the programs. "Without
+a known program" reports a gap that lasts: virtual machine, connection sharing, kernel, or
+hidden program. A gap under about 80 kB/s is not reported.
 
-Restent invisibles, ou attribués à un autre :
+These stay invisible, or are attributed to another program:
 
-- un programme qui passe par un autre : le DNS par `systemd-resolved`, un navigateur piloté, un
-  serveur mandataire local. C'est l'autre qui apparaît ;
-- du code injecté dans un programme légitime : il porte son nom et son fichier ;
-- un module noyau malveillant ou root, qui peut tromper tout outil de la machine. Seule une
-  mesure faite ailleurs, sur la box par exemple, le montrerait.
+- a program that goes through another one: DNS through `systemd-resolved`, a remote-controlled
+  browser, a local proxy. The other one appears;
+- code injected into a legitimate program: it carries its name and its file;
+- a malicious kernel module or root, which can deceive any tool on the machine. Only a
+  measurement made elsewhere, on the router for example, would show it.
 
-## Trames
+## Frames
 
-Deux programmes tcx, un par sens, copient chaque trame vers le service sans la modifier. Ils sont
-chargés au début de la capture et retirés à la fin : touche `espace`, option éteinte, ou
-interface fermée, même brutalement. Aucun droit de plus pour le service. L'interface décode les
-trames et écrit le fichier, lisible par l'utilisateur seul.
+Two tcx programs, one for each direction, copy each frame to the service without changing it.
+They are loaded when the capture starts and removed when it ends: `space` key, option turned
+off, or interface closed, even abruptly. The service needs no further right. The interface
+decodes the frames and writes the file, readable by the user alone.
 
-- Une capture à la fois, sur une carte. 1536 octets gardés par trame ; la vraie taille est notée.
-- 50 000 trames ou 64 Mo en mémoire ; les plus anciennes sont oubliées, et la page le dit.
-- À grande vitesse, des trames sont manquées ; elles sont comptées et affichées. Pour une
-  capture complète à plusieurs Gbit/s, `tcpdump` écrit directement sur le disque.
-- Le noyau regroupe et découpe les gros envois : une trame affichée peut être plus grande que
-  celles qui passent sur le câble.
-- Ce qu'un filtre de NetScope bloque, dans un sens ou dans l'autre, n'apparaît pas.
+- One capture at a time, on one card. 1536 bytes are kept for each frame; the real size is
+  noted.
+- 50,000 frames or 64 MB in memory; the oldest are forgotten, and the page says so.
+- At high speed, frames are missed; they are counted and shown. For a complete capture at
+  several Gbit/s, `tcpdump` writes straight to the disk.
+- The kernel joins and splits large sends: a frame shown can be larger than those on the
+  cable.
+- What a NetScope filter blocks, in either direction, does not appear.
 
-Les filtres d'affichage suivent la syntaxe de Wireshark, pour les champs les plus utiles. Un mot
-inconnu est refusé avec une explication. `tls` et `http` reconnaissent le début d'un message : la
-suite, dans les trames suivantes, est seulement `tcp`. `quic` désigne UDP 443.
+The display filters follow the syntax of Wireshark, for the most useful fields. An unknown
+word is refused with an explanation. `tls` and `http` recognize the start of a message: the
+rest, in the next frames, is only `tcp`. `quic` means UDP 443.
 
-## Noms des sites
+## Names of sites
 
-Deux programmes eBPF, sur le groupe de contrôle racine, copient vers le service deux sortes de
-paquets : les réponses DNS, et le début d'une connexion chiffrée (TCP 443), où le nom du site
-est encore lisible. Ils laissent tout passer, et s'ajoutent à ceux des autres logiciels.
-Une recherche inverse aurait donné le nom de l'hébergeur, et prévenu le serveur DNS.
+Two eBPF programs, on the root control group, copy two kinds of packets to the service: DNS
+answers, and the start of an encrypted connection (TCP 443), where the name of the site can
+still be read. They let everything through, and are added to those of other tools. A reverse
+lookup would have given the name of the hosting company, and told the DNS server.
 
-- 2048 adresses, 3 noms chacune ; les plus anciennes sont oubliées. En mémoire seulement.
-- « (+1) » : cette adresse a porté un autre nom. Beaucoup de sites partagent une adresse, et le
-  nom affiché est le dernier vu : c'est une indication, pas une preuve.
-- Un nom qui contient autre chose que lettres, chiffres, `-`, `_` et `.` est refusé.
-- Pas de nom si le DNS est chiffré ou passe par TCP, et que la connexion cache aussi le sien (ECH)
-  ou n'utilise pas TCP (QUIC) ; ni pour une connexion plus ancienne que l'option.
+- 2048 addresses, 3 names each; the oldest are forgotten. In memory only.
+- "(+1)": this address has had another name. Many sites share an address, and the name shown
+  is the last one seen: a hint, not a proof.
+- A name with anything other than letters, digits, `-`, `_` and `.` is refused.
+- There is no name if the DNS is encrypted or goes through TCP, and the connection also hides
+  its own (ECH) or does not use TCP (QUIC); nor for a connection older than the option.
 
-Coût mesuré dans une machine virtuelle : moins de 0,1 µs par paquet.
+Cost measured in a virtual machine: less than 0.1 µs for each packet.
 
-## Diagnostic
+## Diagnosis
 
-Il suit la chaîne et nomme le premier maillon cassé : carte, passerelle, Internet, DNS.
+It follows the chain and names the first broken link: card, gateway, Internet, DNS.
 
-- La route est celle que le noyau prendrait vraiment, demandée pour cette adresse : juste
-  aussi avec un VPN.
-- Internet : ping et connexion TCP (443) vers deux opérateurs. Une seule réponse suffit.
-- Passerelle : ping et connexion TCP (80), même refusée. Sinon, la table des voisins, mais
-  seulement pour une preuve obtenue pendant l'essai : le noyau croit encore présente une box
-  qui vient de disparaître.
-- DNS : un nom inventé à chaque essai, pour qu'aucune mémoire ne réponde à la place du
-  réseau. « Ce nom n'existe pas » est la bonne réponse.
+- The route is the one the kernel would really take, asked for this address: right with a VPN
+  too.
+- Internet: ping and TCP connection (443) to two operators. One answer is enough.
+- Gateway: ping and TCP connection (80), even refused. Otherwise, the neighbour table, but
+  only for a proof obtained during the test: the kernel still believes in a router that has
+  just disappeared.
+- DNS: a name made up for each test, so that no cache answers instead of the network. "This
+  name does not exist" is the right answer.
 
-Limites : un portail d'hôtel qui répond à la place d'Internet n'est pas reconnu ; un réseau
-qui n'autorise que son serveur mandataire est dit en panne ; un filtre de NetScope peut
-fausser l'essai, et la page le signale.
+Limits: a hotel portal that answers instead of the Internet is not recognized; a network that
+only allows its own proxy is said to be down; a NetScope filter can distort the test, and the
+page says so.
 
 ## Protections
 
-| Risque | Protection |
+| Risk | Protection |
 |---|---|
-| Demande d'un autre utilisateur | identité donnée par le noyau ; root et l'uid de `--uid` seulement |
-| Demande mal formée ou trop longue | JSON strict, 4096 octets, refus sans détail |
-| Client lent ou muet | 2 s chacun, 16 au plus, attente non bloquante |
-| Confirmer un autre filtre que celui affiché | la confirmation porte son numéro |
-| Faille dans le service | seulement `CAP_BPF`, `CAP_NET_ADMIN` et `CAP_PERFMON`, sans retour possible |
-| Programme XDP d'un autre logiciel | refus ; l'accroche utilisée ne peut pas le remplacer |
-| Programme tcx d'un autre logiciel | il reste en place ; celui de NetScope s'ajoute avant lui |
-| Service détourné | utilisateur propre au service (`DynamicUser`), sans accès à `/home` ni à Internet, appels système limités (`systemd/netscoped.service`) |
-| Liste gardée abîmée | mise de côté ; le service démarre avec une liste vide |
-| Paquet mal formé | il passe : le filtre ne coupe que ce qui est demandé |
+| Request from another user | identity given by the kernel; only root and the uid of `--uid` |
+| Malformed or too long request | strict JSON, 4096 bytes, refused without details |
+| Slow or silent client | 2 s each, 16 at most, waiting does not block |
+| Confirming another filter than the one shown | the confirmation carries its number |
+| Flaw in the service | only `CAP_BPF`, `CAP_NET_ADMIN` and `CAP_PERFMON`, with no way back |
+| XDP program of another tool | refusal; the attachment used cannot replace it |
+| tcx program of another tool | it stays in place; the one of NetScope is added before it |
+| Hijacked service | its own user (`DynamicUser`), no access to `/home` nor to the Internet, limited system calls (`systemd/netscoped.service`) |
+| Damaged saved list | set aside; the service starts with an empty list |
+| Malformed packet | it passes: the filter only cuts what was asked |
 
-## Limites
+## Limits
 
-- Tout programme de l'utilisateur autorisé peut commander le service, et voir les échanges de
-  tous les utilisateurs.
-- L'option Trames montre à l'utilisateur autorisé, donc à tous ses programmes, le contenu non
-  chiffré des échanges de toute la machine. N'importe lequel d'entre eux peut aussi l'allumer.
-- L'option Noms des sites lui montre les sites visités par tous les utilisateurs, tant que le
-  service tourne.
-- L'historique montre à l'utilisateur autorisé l'activité réseau de tous les programmes de la
-  machine, pendant 30 jours. Le fichier n'est lisible que par le service et root.
-- `CAP_PERFMON`, nécessaire pour les programmes, permet de lire la mémoire du noyau. C'est le
-  droit le plus fort du service.
-- Une adresse source se falsifie : bloquer une adresse n'authentifie personne.
-- Une adresse vue à travers un tunnel (VPN, PPPoE) n'est pas reconnue, et la carte d'un VPN
-  n'est pas filtrable : Ethernet et Wi-Fi seulement.
-- Les fragments d'un paquet, après le premier, n'ont pas de port : un filtre de port les laisse
-  passer.
-- XDP générique (`eno1`) : le paquet est refusé après le pilote. Même résultat, plus de
-  processeur par paquet ; le coût sur `eno1` n'a pas été mesuré.
+- Any program of the allowed user can command the service, and see the exchanges of all users.
+- The Frames option shows the allowed user, and so all of their programs, the unencrypted
+  content of the exchanges of the whole machine. Any of these programs can also turn it on.
+- The Names of sites option shows them the sites visited by all users, as long as the service
+  runs.
+- The history shows the allowed user the network activity of every program of the machine, for
+  30 days. The file can only be read by the service and root.
+- `CAP_PERFMON`, needed for the programs, allows reading the memory of the kernel. It is the
+  strongest right of the service.
+- A source address can be forged: blocking an address does not authenticate anyone.
+- An address seen through a tunnel (VPN, PPPoE) is not recognized, and the card of a VPN cannot
+  be filtered: Ethernet and Wi-Fi only.
+- The fragments of a packet, after the first one, have no port: a port filter lets them
+  through.
+- Generic XDP, for drivers without native support such as `r8169`: the packet is refused after
+  the driver. Same result, more processor time for each packet; this cost has not been measured.

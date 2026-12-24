@@ -6,6 +6,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 ## Travailler avec l'utilisateur
 - Parler français, simplement et brièvement. Code, commentaires et commits en anglais ;
   textes affichés en français et en anglais, côte à côte avec `tr` (`lang.rs`).
+- `README.md` et `docs/architecture.md` sont en anglais, pour GitHub ; les `.fr.md` disent la même
+  chose en français. Changer les deux ensemble.
 - Une étape à la fois : montrer le résultat, dire comment l'essayer et ce qui n'est pas
   vérifié, puis attendre son avis. Étapes : 1 débit, 2 un filtre XDP, 3 programmes,
   4 filtres complets, 5 réseau et diagnostic, 6 installation.
@@ -33,7 +35,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - `netscope`, l'interface, n'a aucun privilège. `netscoped`, le service, garde le minimum
   de capacités, reçoit des demandes précises par socket Unix et vérifie leur auteur.
 - Tout passe par l'écran interactif : pas de commandes sans écran ni de `--json`, sauf
-  `secours`.
+  `secours`, ou `rescue` en anglais.
 - Sans le service, Accueil (débits), Réseau et Diagnostic marchent ; les autres pages expliquent.
 - eBPF en C avec CO-RE, chargé par `libbpf-rs`. Entrée : XDP. Observation des
   programmes : fexit. Sortie et capture : tcx. Noms : cgroup_skb. Blocage d'un programme : BPF LSM, par le chemin du

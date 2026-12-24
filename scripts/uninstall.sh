@@ -2,13 +2,16 @@
 # Removes everything that scripts/install.sh put on the machine, and the list
 # of filters. Stopping the service removes its filters from the kernel.
 set -u
-[ "$(id -u)" = 0 ] || { echo "uninstall : à lancer avec sudo." >&2; exit 1; }
+# In French for a French session, else in English.
+say() { case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in fr*) echo "$1" ;; *) echo "$2" ;; esac; }
+[ "$(id -u)" = 0 ] || { say "uninstall : à lancer avec sudo." "uninstall: run it with sudo." >&2; exit 1; }
 unit=/etc/systemd/system/netscoped.service
 
 if [ -e "$unit" ]; then
     systemctl disable --now --quiet netscoped
     if systemctl is-active --quiet netscoped; then
-        echo "uninstall : le service ne s'arrête pas ; rien n'a été retiré." >&2
+        say "uninstall : le service ne s'arrête pas ; rien n'a été retiré." \
+            "uninstall: the service does not stop; nothing was removed." >&2
         exit 1
     fi
     rm -f "$unit"
@@ -19,4 +22,4 @@ rm -f /usr/local/bin/netscope /usr/local/bin/netscoped
 # With DynamicUser, systemd keeps the directory in "private" behind a link.
 rm -rf /var/lib/private/netscope
 rm -rf /var/lib/netscope
-echo "NetScope est désinstallé."
+say "NetScope est désinstallé." "NetScope is uninstalled."

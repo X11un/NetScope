@@ -548,7 +548,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
     )));
     text.push(Line::raw(tr(
         "Secours, dans un autre terminal : netscope secours",
-        "Rescue, in another terminal: netscope secours",
+        "Rescue, in another terminal: netscope rescue",
     )));
     let width = area.width.min(66);
     let height = wrapped_height(&text, width).min(area.height);

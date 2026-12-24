@@ -1,6 +1,82 @@
 # NetScope
 
-Voir en direct ce que fait le réseau de sa machine Linux, et le filtrer avec eBPF.
+See what the network of your Linux machine is doing, live, in a terminal. Find
+out which program is talking, and to whom. Block it if you want to.
+
+*[Version française](README.fr.md)*
+
+```
+╭ Programs ─────────────────────────────────────────────────── ▲ 1 new in 24 h ╮
+│ ▌ firefox                                    ▂▅▇▆█  ↓  5.5 MB/s  ↑ 42.1 kB/s │
+│   backup.py (python3.14)  new                   ▃▆  ↓  1.2 kB/s  ↑  2.3 MB/s │
+│   systemd-resolve  system                           ↓         0  ↑         0 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ firefox ──────────────────────────────────────────────────────── 3 processes ╮
+│ File     /usr/lib64/firefox/firefox                                          │
+│ Traffic  ↓ 515 MB  ↑ 3.6 MB                                                  │
+│                                                                              │
+│ video.example.com  192.0.2.10 tcp 443               ↓  5.4 MB/s  ↑ 41.0 kB/s │
+│ www.example.org  2001:db8::1 udp 443                ↓ 88.3 kB/s  ↑  1.1 kB/s │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+*An illustration, with made-up data.*
+
+## What it does
+
+| Page | What it shows or does |
+|---|---|
+| **Home** | Traffic of each network card, with a graph of the last minutes |
+| **Programs** | Which programs use the network, how much, and with which addresses; open ports and who holds them; up to 30 days of history |
+| **Filters** | Block an address, a network, a port, a protocol, or all network access of a program |
+| **Network** | Cards, addresses, gateways, DNS servers and routes |
+| **Diagnosis** | Whether the connection works and, if not, where it stops: card, gateway, Internet or DNS |
+| **Frames** | Each packet as it passes, with filters written as in Wireshark, and export to `.pcap` (optional) |
+
+The screen is in English or in French, has four themes, and works with the
+keyboard or the mouse, from 80×24.
+
+## Safe by design
+
+- **A new filter cancels itself after 15 seconds** unless you confirm it. If you
+  cut your own connection, wait.
+- Every filter is off when the service starts: rebooting always gets you out.
+- One command turns everything off: `netscope rescue`.
+- The interface runs without any privilege. Only a small service talks to the
+  kernel, with three capabilities instead of full root rights.
+- It never replaces the XDP or tc program of another tool, and does not touch
+  `firewalld`.
+- Everything stays on your machine. What goes out is listed
+  [below](#what-contacts-the-internet).
+
+NetScope is a young personal project, tested on one machine and in virtual
+machines. It is not a replacement for a firewall: read the
+[limits](docs/architecture.md#limits) before you rely on it.
+
+## Requirements
+
+- Linux on x86-64, with systemd. Developed on Fedora 44, kernel 7.3; nothing
+  else has been tested. Blocking what leaves and capturing frames need `tcx`,
+  so at least Linux 6.6.
+- Blocking a *program* needs BPF LSM: `bpf` must appear in
+  `/sys/kernel/security/lsm`. The rest works without it.
+- To build: Rust 1.99 or later, `clang`, `make`, a C compiler, and the headers of
+  libelf and zlib. On Fedora:
+
+```
+sudo dnf install clang gcc make elfutils-libelf-devel zlib-ng-compat-devel
+```
+
+## Try it without installing
+
+```
+cargo build --release
+./target/release/netscope
+```
+
+Without the service, traffic by card, Network and Diagnosis already work.
+
+## Install
 
 ```
 cargo build --release
@@ -8,57 +84,89 @@ sudo scripts/install.sh
 netscope
 ```
 
-`install.sh` copie deux programmes dans `/usr/local/bin` et installe le service `netscoped`,
-lancé au démarrage de la machine. Aucun filtre n'est actif. Vous seul, et root, pouvez le
-commander. Relancez ces commandes pour mettre à jour ; `sudo scripts/uninstall.sh` retire tout,
-y compris la liste des filtres, les options et l'historique.
+This copies two programs to `/usr/local/bin` and installs the `netscoped`
+service, started at boot. No filter is active, every option is off, and only you
+and root can command the service. The screen starts in French: to change it,
+press `o`, then choose `Langue / Language`.
 
-| Commande | Effet |
+Run the same commands to update. To remove everything, including filters,
+options and history: `sudo scripts/uninstall.sh`. Your display settings stay in
+`~/.config/netscope`.
+
+## Use
+
+Press `?` to see every key. The most useful ones:
+
+| Key | Action |
 |---|---|
-| `netscope` | écran interactif |
-| `netscope secours` | **désactiver tous les filtres** |
-| `sudo pkill -KILL -x netscoped` | même effet, si le service ne répond plus : il revient sans filtre actif |
+| `1` to `6`, `←→` | change page |
+| `↑↓` | choose a row |
+| `b` | in Programs, block the selected program or open port |
+| `p` | in Programs, switch between now, open ports and history |
+| `n` | in Filters, new filter |
+| `Enter` / `space` / `Del` | keep, turn on or off, delete a filter |
+| `x` | in Filters, turn every filter off |
+| `o` | settings: options, language, theme, frames folder |
+| `q` | quit |
 
-`?` affiche toutes les touches. La souris marche aussi : cliquer sur un onglet ou une ligne,
-molette pour défiler ; `Maj` enfoncée pour sélectionner du texte.
+**In case of trouble**
 
-- Page Programmes : `b` bloque le programme choisi. « Sans programme connu » : du trafic
-  passe par la carte sans qu'aucun programme ne l'explique.
-  `p` montre les ports ouverts : quel programme attend des connexions, et depuis où on peut
-  le joindre. `b` y bloque le port choisi, sur la carte choisie dans Accueil.
-- Page Filtres : `n` nouveau, `Entrée` garder, `espace` activer ou désactiver, `Suppr`
-  supprimer, `x` tout désactiver.
+| Command | Effect |
+|---|---|
+| `netscope rescue` | turn every filter off (`netscope secours` does the same) |
+| `sudo pkill -KILL -x netscoped` | the same if the service no longer answers: it comes back with every filter off |
 
-Un filtre bloque une adresse, un réseau, un port ou un protocole, en entrée ou en sortie, ou
-tout le réseau d'un programme. Activé, il s'annule après 15 s si on ne le garde pas.
+## Options
 
-Les filtres gardés restent dans la liste, mais sont **désactivés** à chaque démarrage.
+All are off after the installation. Press `o` to turn them on.
 
-## Paramètres
+- **History of programs**: 30 days, on this machine only. For each program, its
+  file and its bytes by hour and by day; never addresses nor content. Turning it
+  off erases it.
+- **Frames**: shows each packet of a card, content included. Nothing is written to
+  disk until you press `s`. The file holds everything that is not encrypted: read
+  it before you share it.
+- **Names of sites**: shows `www.example.com` next to an address. Names are read in
+  the traffic that passes: nothing is asked to the Internet, nothing is written
+  to disk.
+- **Public IP**: in the Network page.
 
-Touche `o`. On y choisit aussi la langue (français ou anglais), le thème et le dossier où
-enregistrer les trames. Les options sont toutes éteintes après l'installation.
+## What contacts the Internet
 
-- **Historique des programmes** : 30 jours, sur cette machine seulement. Pour chaque programme,
-  son fichier et ses octets par heure et par jour, jamais les adresses ni le contenu. Dans la page
-  Programmes, `p` change de période, « nouveau » signale un programme vu pour la première fois
-  depuis moins de 24 h, et `e`, deux fois, efface tout. Éteindre l'option efface aussi tout.
-- **Trames** : une page de plus, qui montre chaque trame de la carte choisie dans Accueil.
-  `espace` commence et arrête, `s` enregistre ce qui est affiché dans `netscope-N.pcap`, à
-  ouvrir avec Wireshark. Ce fichier contient tout ce qui n'est pas chiffré : relisez-le avant de
-  le partager. `/` filtre avec les mots de Wireshark (`ip.addr == 10.0.0.1 and not dns`) ; `h`
-  donne les filtres possibles et comment les assembler.
-- **Noms des sites** : `www.exemple.fr` à côté de l'adresse, dans Programmes et Trames. Les noms
-  sont lus dans ce qui passe : rien n'est demandé à Internet, rien n'est écrit sur le disque.
-  Une connexion ouverte avant d'allumer l'option peut rester sans nom.
-- **IP publique** : dans la page Réseau.
+- The Diagnosis page, only while it is shown: Cloudflare (1.1.1.1), Quad9
+  (9.9.9.9) and your own DNS server, every 10 seconds.
+- The Public IP option, only while the Network page is shown: Cloudflare, once a
+  minute.
 
-Sans installation, `./target/release/netscope` suffit pour les pages Accueil, Réseau et
-Diagnostic.
+Nothing else.
 
-Tant qu'elle est affichée, la page Diagnostic contacte toutes les 10 s Cloudflare (1.1.1.1),
-Quad9 (9.9.9.9) et votre serveur DNS. Avec l'option IP publique, la page Réseau la demande à
-Cloudflare, une fois par minute. Rien d'autre dans NetScope ne contacte Internet.
+## How it works
 
-Compiler demande `clang` et les en-têtes de libelf et de zlib. Tests : `cargo test`, sans root.
-Fonctionnement, sécurité et limites : `docs/architecture.md`.
+`netscope`, the interface, is written in Rust with
+[ratatui](https://ratatui.rs). It talks through a local socket to `netscoped`,
+the service, which loads small eBPF programs written in C into the kernel:
+
+| Task | eBPF |
+|---|---|
+| block what arrives | XDP |
+| block what leaves, copy frames | tcx |
+| block a program | BPF LSM |
+| count the traffic of programs | fexit |
+| read the names of sites | cgroup_skb |
+
+The details, the security model and the known limits are in
+[docs/architecture.md](docs/architecture.md).
+
+```
+crates/netscope         the interface
+crates/netscoped        the service, and its eBPF programs in bpf/
+crates/netscope-proto   the messages between them
+```
+
+Tests need neither root nor the service: `cargo test`. They do not load the eBPF
+programs.
+
+## License
+
+[MIT](LICENSE). The eBPF programs in `crates/netscoped/bpf` are available under
+MIT or GPL-2.0-only, at your choice.
