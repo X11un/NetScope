@@ -3,10 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
-    #[default]
     French,
     English,
 }
@@ -14,6 +13,18 @@ pub enum Language {
 #[cfg(test)]
 impl Language {
     pub const ALL: [Self; 2] = [Self::French, Self::English];
+}
+
+/// French for a French session, else English.
+pub fn of_system() -> Language {
+    of_locale(["LC_ALL", "LC_MESSAGES", "LANG"].map(|name| std::env::var(name).unwrap_or_default()))
+}
+
+/// The first one that is set decides, as for other programs.
+fn of_locale(values: [String; 3]) -> Language {
+    let locale = values.into_iter().find(|value| !value.is_empty()).unwrap_or_default();
+    let language = locale.split(['_', '.', '@']).next();
+    if language == Some("fr") { Language::French } else { Language::English }
 }
 
 /// A text of a constant: in French, then in English.
@@ -78,5 +89,25 @@ mod current {
 
     pub fn is_english() -> bool {
         ENGLISH.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_locale_that_is_set_decides() {
+        for (values, expected) in [
+            (["", "", "fr_FR.UTF-8"], Language::French),
+            (["", "", "fr"], Language::French),
+            (["en_US.UTF-8", "", "fr_FR.UTF-8"], Language::English),
+            (["", "fr_CA.UTF-8", "en_US.UTF-8"], Language::French),
+            (["C", "", ""], Language::English),
+            (["", "", "fry_NL"], Language::English),
+            (["", "", ""], Language::English),
+        ] {
+            assert_eq!(of_locale(values.map(str::to_owned)), expected, "{values:?}");
+        }
     }
 }

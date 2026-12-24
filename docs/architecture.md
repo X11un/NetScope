@@ -1,7 +1,5 @@
 # Architecture and security
 
-*[Version française](architecture.fr.md)*
-
 ## Two programs
 
 ```

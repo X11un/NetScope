@@ -33,7 +33,7 @@ out which program is talking, and to whom. Block it if you want to.
 | **Diagnosis** | Whether the connection works and, if not, where it stops: card, gateway, Internet or DNS |
 | **Frames** | Each packet as it passes, with filters written as in Wireshark, and export to `.pcap` (optional) |
 
-The screen is in English or in French, has four themes, and works with the
+The screen is in English, or in French on a French system (`o` to change). It has four themes, and works with the
 keyboard or the mouse, from 80×24.
 
 ## Safe by design
@@ -86,8 +86,7 @@ netscope
 
 This copies two programs to `/usr/local/bin` and installs the `netscoped`
 service, started at boot. No filter is active, every option is off, and only you
-and root can command the service. The screen starts in French: to change it,
-press `o`, then choose `Langue / Language`.
+and root can command the service.
 
 Run the same commands to update. To remove everything, including filters,
 options and history: `sudo scripts/uninstall.sh`. Your display settings stay in

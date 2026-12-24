@@ -24,7 +24,8 @@ pub enum Theme {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub language: Language,
+    /// None follows the system.
+    pub language: Option<Language>,
     pub theme: Theme,
     /// Where captures are saved, as typed. Empty for the home directory.
     pub folder: String,
@@ -111,8 +112,11 @@ mod tests {
     fn settings_come_back_as_they_were() {
         let directory = std::env::temp_dir().join(format!("netscope-{}", std::process::id()));
         let path = directory.join("a").join("settings.json");
-        let settings =
-            Settings { language: Language::English, theme: Theme::Forest, folder: "~/x".into() };
+        let settings = Settings {
+            language: Some(Language::English),
+            theme: Theme::Forest,
+            folder: "~/x".into(),
+        };
         settings.write_to(&path).unwrap();
         settings.write_to(&path).unwrap();
         let back: Settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

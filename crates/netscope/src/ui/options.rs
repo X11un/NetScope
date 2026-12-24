@@ -104,11 +104,9 @@ impl View {
     }
 
     fn change_language(&mut self) {
-        self.settings.language = match self.settings.language {
-            Language::French => Language::English,
-            Language::English => Language::French,
-        };
-        lang::set(self.settings.language);
+        let next = if lang::is_english() { Language::French } else { Language::English };
+        self.settings.language = Some(next);
+        lang::set(next);
         self.keep();
     }
 
@@ -288,11 +286,8 @@ mod tests {
 
     #[test]
     fn the_language_changes_at_once() {
-        let mut view = View { selected: LANGUAGE, ..View::default() };
-        // As change_language(), without writing in the home directory.
         assert_eq!(tr("oui", "yes"), "oui");
-        view.settings.language = Language::English;
-        lang::set(view.settings.language);
+        lang::set(Language::English);
         assert_eq!((tr("oui", "yes"), tr!("{}", "{}!", 1)), ("yes", "1!".into()));
         assert_eq!(crate::text::size(88_340.0), "88.3 kB");
         lang::set(Language::French);

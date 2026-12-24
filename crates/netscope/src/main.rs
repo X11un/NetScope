@@ -53,7 +53,7 @@ Exit code: 0 success, 1 error, 2 usage.
 ";
 
 fn main() -> ExitCode {
-    lang::set(settings::Settings::read().language);
+    lang::set(settings::Settings::read().language.unwrap_or_else(lang::of_system));
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let words: Option<Vec<&str>> = arguments.iter().map(|word| word.to_str()).collect();
     let result = match words.as_deref() {

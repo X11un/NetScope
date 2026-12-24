@@ -38,7 +38,7 @@ Les filtres gardés restent dans la liste, mais sont **désactivés** à chaque 
 
 ## Paramètres
 
-Touche `o`. On y choisit aussi la langue (français ou anglais), le thème et le dossier où
+Touche `o`. On y choisit aussi la langue (celle du système au départ), le thème et le dossier où
 enregistrer les trames. Les options sont toutes éteintes après l'installation.
 
 - **Historique des programmes** : 30 jours, sur cette machine seulement. Pour chaque programme,
@@ -64,4 +64,4 @@ Cloudflare, une fois par minute. Rien d'autre dans NetScope ne contacte Internet
 
 Il faut Linux 6.6 ou plus récent, sur x86-64, avec systemd ; seul Fedora 44 a été essayé.
 Compiler demande Rust 1.99, `clang`, `make`, un compilateur C et les en-têtes de libelf et de zlib. Tests : `cargo test`, sans root.
-Fonctionnement, sécurité et limites : [docs/architecture.fr.md](docs/architecture.fr.md). Licence : [MIT](LICENSE).
+Fonctionnement, sécurité et limites : [docs/architecture.md](docs/architecture.md), en anglais. Licence : [MIT](LICENSE).
