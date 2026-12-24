@@ -222,7 +222,7 @@ impl View {
                     "Aucun programme n'a utilisé le réseau depuis une minute.",
                     "No program has used the network for a minute.",
                 );
-                Some(Line::styled(text, DIM))
+                Some(Line::raw(text))
             }
             Some(Ok(())) => None,
         }
@@ -367,7 +367,7 @@ fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit, n
         [only] => tr!("processus {only}", "process {only}"),
         several => tr!("{} processus", "{} processes", several.len()),
     };
-    let inside = panel(target, area, Line::styled(name, ACCENT), Line::styled(corner, DIM));
+    let inside = panel(target, area, Line::styled(name, ACCENT), Line::raw(corner));
     let width = usize::from(inside.width);
     let fact = |name: &str, text: String| {
         Line::from(vec![Span::styled(format!("{name:<9}"), DIM), Span::raw(text)])
@@ -429,7 +429,7 @@ fn peer_line(exchange: &Exchange, width: usize, unit: Unit, names: &Names) -> Li
         }
         None => vec![Span::raw(shorten(&address, room))],
     };
-    left.push(Span::styled(port, DIM));
+    left.push(Span::raw(port));
     row(left, rates, width, false)
 }
 

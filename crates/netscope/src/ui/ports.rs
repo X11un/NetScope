@@ -7,6 +7,7 @@ use std::time::Duration;
 use netscope_proto::{Direction, Kind, Request, Rule};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
@@ -137,20 +138,21 @@ impl View {
             ));
         }
         if ports.is_empty() {
-            notes.push(Line::styled(
-                tr("Aucun programme n'attend de connexion.", "No program waits for connections."),
-                DIM,
-            ));
+            notes.push(Line::raw(tr(
+                "Aucun programme n'attend de connexion.",
+                "No program waits for connections.",
+            )));
         }
         let selected = self.position();
         let below = super::theme::wrapped_height(&notes, area.width) - 2;
         let wanted = u16::try_from(ports.len()).unwrap_or(u16::MAX / 2).saturating_add(2 + below);
         let (top, side) = if ports.is_empty() { (area, None) } else { split(area, wanted, 11) };
         let outside = ports.iter().filter(|port| port.reach != Reach::Machine).count();
-        let corner = Line::styled(
-            tr!("{outside} vers l'extérieur sur {}", "{outside} of {} open to others", ports.len()),
-            DIM,
-        );
+        let corner = Line::raw(tr!(
+            "{outside} vers l'extérieur sur {}",
+            "{outside} of {} open to others",
+            ports.len()
+        ));
         let inside = panel(target, top, title(tr("Ports ouverts", "Open ports")), corner);
         let height = super::theme::wrapped_height(&notes, top.width) - 2;
         let [rows, below] =
@@ -173,11 +175,11 @@ fn port_line(port: &Port, selected: bool, width: usize) -> Line<'static> {
     let owner = if port.temporary { tr("  temporaire", "  temporary") } else { owner };
     let outside = port.reach != Reach::Machine;
     let reach = format!("  {}", shorten(&describe(port.reach), width / 3));
-    let right = vec![if outside { Span::raw(reach) } else { Span::styled(reach, DIM) }];
+    let right = vec![Span::raw(reach)];
     let left = vec![
         marker(selected),
-        Span::styled(format!("{:>5} ", port.port), if outside { STRONG } else { DIM }),
-        Span::styled(format!("{}  ", protocol(port)), DIM),
+        Span::styled(format!("{:>5} ", port.port), if outside { STRONG } else { Style::new() }),
+        Span::raw(format!("{}  ", protocol(port))),
     ];
     let room = room(width, &right).saturating_sub(13);
     let name = shorten(&label, room.saturating_sub(owner.chars().count()));
@@ -224,10 +226,10 @@ fn draw_details(target: &mut Frame, area: Rect, port: &Port) {
     // Its rules are not read: "open" alone would say too much.
     if port.reach != Reach::Machine {
         lines.push(Line::default());
-        lines.push(Line::styled(
-            tr("Sauf si un pare-feu l'empêche.", "Unless a firewall prevents it."),
-            DIM,
-        ));
+        lines.push(Line::raw(tr(
+            "Sauf si un pare-feu l'empêche.",
+            "Unless a firewall prevents it.",
+        )));
     }
     target.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inside);
 }

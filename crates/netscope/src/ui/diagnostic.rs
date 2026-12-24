@@ -113,7 +113,7 @@ fn draw_chain(target: &mut Frame, area: Rect, rows: &[Row]) -> Rect {
                 Span::styled(format!("{link:<12}"), DIM),
                 mark(row.mark),
                 Span::raw(format!("{} ", row.subject)),
-                Span::styled(row.state.clone(), DIM),
+                Span::raw(row.state.clone()),
             ])
         });
         return text_panel(target, area, tr("Trajet", "Path"), lines.collect());
@@ -134,7 +134,7 @@ fn draw_chain(target: &mut Frame, area: Rect, rows: &[Row]) -> Rect {
         let inside = panel(target, place, title(rows[0].link), Line::default());
         let lines = rows.iter().flat_map(|row| {
             let subject = Line::from(vec![mark(row.mark), Span::raw(row.subject.clone())]);
-            [subject, Line::styled(format!("  {}", row.state), DIM)]
+            [subject, Line::raw(format!("  {}", row.state))]
         });
         target.render_widget(Paragraph::new(lines.collect::<Vec<_>>()), inside);
         x += width + ARROW;

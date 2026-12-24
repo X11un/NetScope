@@ -55,6 +55,8 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 - Une passerelle qui ignore les pings n'est pas une panne si Internet répond.
 
 ## Écran
+- Gris (`DIM`) : noms de lignes, touches, axes, zéros et petites précisions. Une information utile
+  est en texte normal ; une inutile n'est pas affichée.
 - Couleurs, cadres et listes : seulement ceux de `ui/theme.rs` ; toute nouvelle couleur entre
   dans `COLOURS`, pour les autres thèmes. Rien de coupé sans le dire ;
   utilisable en 80×24, deux colonnes à partir de `WIDE`.

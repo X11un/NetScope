@@ -20,7 +20,8 @@ pub const ACCENT: Style = Style::new().fg(Color::Indexed(111)).add_modifier(Modi
 pub const GOOD: Style = Style::new().fg(Color::Indexed(78));
 pub const WARNING: Style = Style::new().fg(Color::Indexed(215));
 pub const BAD: Style = Style::new().fg(Color::Indexed(203)).add_modifier(Modifier::BOLD);
-/// Secondary text and axes.
+/// Names of facts, keys, axes, zeros and small remarks. What is worth reading
+/// has the usual colour, and the rest is not shown.
 pub const DIM: Style = Style::new().fg(Color::Indexed(245));
 pub const STRONG: Style = Style::new().add_modifier(Modifier::BOLD);
 /// The current tab, and the field being typed.
@@ -141,7 +142,8 @@ pub fn panel(target: &mut Frame, area: Rect, title: Line<'static>, corner: Line<
         let mut spans = vec![Span::raw(" ")];
         spans.extend(line.spans);
         spans.push(Span::raw(" "));
-        Line::from(spans).style(line.style)
+        // Without it, a text without colour takes the one of the border.
+        Line::from(spans).style(Style::new().fg(Color::Reset).patch(line.style))
     };
     // In a narrow window the title is worth more than the corner.
     let both = title.width() + corner.width() + 8 <= usize::from(area.width);

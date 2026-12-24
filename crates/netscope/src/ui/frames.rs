@@ -302,7 +302,7 @@ impl View {
                     DIM,
                 ),
                 Ok(Some(_)) => Line::styled(tr("✓ Entrée pour filtrer", "✓ Enter to filter"), GOOD),
-                Err(_) if !found.is_empty() => Line::styled(shorten(&found.join("  "), width), DIM),
+                Err(_) if !found.is_empty() => Line::raw(shorten(&found.join("  "), width)),
                 Err(reason) => Line::styled(shorten(&format!("▲ {reason}"), width), WARNING),
             });
         } else if self.filter.is_some() {
@@ -356,7 +356,7 @@ impl View {
         };
         let plural = if count > 1 { "s" } else { "" };
         let corner = Line::from(vec![
-            Span::styled(tr!("{count} trame{plural}  ", "{count} frame{plural}  "), DIM),
+            Span::raw(tr!("{count} trame{plural}  ", "{count} frame{plural}  ")),
             state,
         ]);
         let card_shown = if self.is_running() || count > 0 {
@@ -366,7 +366,7 @@ impl View {
         };
         let name = Line::from(vec![
             Span::styled(tr("Trames", "Frames"), ACCENT),
-            Span::styled(format!("  {}", shorten(card_shown, 16)), DIM),
+            Span::raw(format!("  {}", shorten(card_shown, 16))),
         ]);
         let inside = panel(target, top, name, corner);
         let notes = self.notes(inside.width.into());
@@ -412,7 +412,7 @@ impl View {
                 marker(i == selected),
                 Span::styled(format!("{group:<10}"), ACCENT),
                 Span::raw(format!("{text:<32}")),
-                Span::styled(about, DIM),
+                Span::raw(about),
             ];
             row(left, Vec::new(), rows.width.into(), i == selected)
         };
@@ -431,10 +431,10 @@ impl View {
             return vec![Line::styled(format!("▲ {failure}."), WARNING)];
         }
         if self.is_running() || self.filter.is_some() {
-            return vec![Line::styled(tr("Aucune trame pour l'instant.", "No frame yet."), DIM)];
+            return vec![Line::raw(tr("Aucune trame pour l'instant.", "No frame yet."))];
         }
         let Some(card) = card else {
-            return vec![Line::styled(tr("Aucune carte réseau.", "No network card."), DIM)];
+            return vec![Line::raw(tr("Aucune carte réseau.", "No network card."))];
         };
         vec![Line::from(tr!(
             "Montre chaque trame de {card}, la carte choisie dans Accueil.",
@@ -476,12 +476,12 @@ fn frame_line(
     let other = name.as_ref().unwrap_or(address);
     let left = vec![
         marker(selected),
-        Span::styled(format!("{:>8} ", moment(frame, origin)), DIM),
+        Span::raw(format!("{:>8} ", moment(frame, origin))),
         Span::styled(format!("{} ", way.arrow), way.text),
         Span::styled(format!("{:<5}", told.protocol), STRONG),
     ];
     let used: usize = left.iter().map(Span::width).sum();
-    let mut right = vec![Span::styled(format!("{:>9}", size(frame.length.into())), DIM)];
+    let mut right = vec![Span::raw(format!("{:>9}", size(frame.length.into())))];
     let mut room = width.saturating_sub(used + 9);
     if room >= 2 * INFO {
         room -= INFO + 1;
@@ -496,7 +496,7 @@ fn frame_line(
 
 fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured, names: &Names) {
     let told = summary(frame);
-    let corner = Line::styled(tr!("n° {}", "no. {}", number + 1), DIM);
+    let corner = Line::raw(tr!("n° {}", "no. {}", number + 1));
     let inside = panel(target, area, title(tr("Contenu", "Content")), corner);
     let width = usize::from(inside.width);
     let fact = |name: &str, text: &str| {

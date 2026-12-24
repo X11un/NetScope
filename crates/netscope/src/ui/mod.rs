@@ -542,20 +542,14 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         })
         .collect();
     text.push(Line::default());
-    text.push(Line::styled(
-        tr(
-            "Un nouveau filtre s'annule après 15 s si on ne le garde pas.",
-            "A new filter is cancelled after 15 s unless it is kept.",
-        ),
-        DIM,
-    ));
-    text.push(Line::styled(
-        tr(
-            "Secours, dans un autre terminal : netscope secours",
-            "Rescue, in another terminal: netscope secours",
-        ),
-        DIM,
-    ));
+    text.push(Line::raw(tr(
+        "Un nouveau filtre s'annule après 15 s si on ne le garde pas.",
+        "A new filter is cancelled after 15 s unless it is kept.",
+    )));
+    text.push(Line::raw(tr(
+        "Secours, dans un autre terminal : netscope secours",
+        "Rescue, in another terminal: netscope secours",
+    )));
     let width = area.width.min(66);
     let height = wrapped_height(&text, width).min(area.height);
     let place = area.centered(Constraint::Length(width), Constraint::Length(height));

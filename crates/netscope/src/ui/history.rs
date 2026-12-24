@@ -155,17 +155,14 @@ impl View {
         let notes = notes(history, period);
         let lines = programs.len().max(1) + notes.len() + 2;
         let (top, side) = split(area, u16::try_from(lines).unwrap_or(u16::MAX), 10);
-        let plural = if programs.len() > 1 { "s" } else { "" };
-        let count = tr!("{} programme{plural}", "{} program{plural}", programs.len());
-        let inside =
-            panel(target, top, title(tr("Historique", "History")), Line::styled(count, DIM));
+        let inside = panel(target, top, title(tr("Historique", "History")), Line::default());
         let height = u16::try_from(notes.len()).unwrap_or(u16::MAX);
         let [rows, below] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(inside);
         target.render_widget(Paragraph::new(notes), below);
         if programs.is_empty() {
             target.render_widget(
-                Line::styled(tr("Rien dans cette période.", "Nothing in this period."), DIM),
+                Line::raw(tr("Rien dans cette période.", "Nothing in this period.")),
                 rows,
             );
             return;
@@ -212,7 +209,7 @@ fn notes(history: &History, period: Period) -> Vec<Line<'static>> {
     let age = history.now.saturating_sub(history.since);
     // Else the list would look like the whole period.
     if age < period.seconds() {
-        notes.push(Line::styled(tr!("Enregistré depuis {}.", "Recorded for {}.", ago(age)), DIM));
+        notes.push(Line::raw(tr!("Enregistré depuis {}.", "Recorded for {}.", ago(age))));
     }
     notes
 }

@@ -53,10 +53,12 @@ pub fn draw(target: &mut Frame, area: Rect, way: &Way, rates: &Rates, (unit, sta
         Span::styled(format!("{} {}  ", way.arrow, words(way.title)), way.text),
         Span::styled(show(current), way.text),
     ]);
-    let corner = Line::styled(
-        tr!("moy. {}  max. {}", "avg. {}  max. {}", show(rates.average(seconds)), show(maximum)),
-        DIM,
-    );
+    let corner = Line::raw(tr!(
+        "moy. {}  max. {}",
+        "avg. {}  max. {}",
+        show(rates.average(seconds)),
+        show(maximum)
+    ));
     let inside = panel(target, area, name, corner);
     // The last line is for the time.
     let rows = usize::from(inside.height).saturating_sub(1);

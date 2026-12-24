@@ -194,7 +194,7 @@ impl Form {
         lines.push(match (&self.error, self.rule()) {
             (Some(error), _) => Line::styled(format!("▲ {error}."), WARNING),
             (None, Ok(rule)) => Line::from(vec![
-                Span::styled(tr("Bloquer ", "Block "), DIM),
+                Span::raw(tr("Bloquer ", "Block ")),
                 Span::raw(describe_rule(&rule)),
             ]),
             (None, Err(reason)) => Line::styled(format!("… {reason}"), DIM),

@@ -172,13 +172,10 @@ impl Filters {
             None => vec![Line::styled(tr("Lecture…", "Reading…"), DIM)],
             Some(Err(failure)) => vec![
                 Line::styled(format!("▲ {failure}."), WARNING),
-                Line::styled(
-                    tr(
-                        "Pour l'installer, depuis le projet : sudo scripts/install.sh",
-                        "To install it, from the project: sudo scripts/install.sh",
-                    ),
-                    DIM,
-                ),
+                Line::raw(tr(
+                    "Pour l'installer, depuis le projet : sudo scripts/install.sh",
+                    "To install it, from the project: sudo scripts/install.sh",
+                )),
             ],
             Some(Ok(_)) if filters.is_empty() => {
                 vec![Line::from(tr("Aucun filtre : tout passe.", "No filter: everything passes."))]
@@ -205,10 +202,8 @@ impl Filters {
             let needed = wrapped_height(&details, area.width);
             let (top, side) = split(area, wanted, needed);
             let active = filters.iter().filter(|filter| is_on(filter)).count();
-            let corner = Line::styled(
-                tr!("{active} sur {} actifs", "{active} of {} active", filters.len()),
-                DIM,
-            );
+            let corner =
+                Line::raw(tr!("{active} sur {} actifs", "{active} of {} active", filters.len()));
             let inside = panel(target, top, title(tr("Filtres", "Filters")), corner);
             let line = |i: usize| list_line(&filters[i], i == selected, inside.width.into());
             list(
@@ -318,7 +313,7 @@ fn describe_filter(filter: &Filter) -> Vec<Line<'static>> {
         state.push(Span::styled(empty, DIM));
     }
     lines.push(Line::from(state));
-    lines.push(Line::styled(describe_count(filter), DIM));
+    lines.push(Line::raw(describe_count(filter)));
     if let Rule::Program { .. } = filter.rule {
         lines.push(Line::styled(
             tr(

@@ -180,7 +180,7 @@ impl View {
                 marker(selected),
                 state,
                 Span::styled(format!("{:<27}", words(*name)), STRONG),
-                Span::styled(words(*about), DIM),
+                Span::raw(words(*about)),
             ]);
             rows.push(text.len());
             text.push(if selected { line.style(SELECTED) } else { line });

@@ -31,7 +31,6 @@ struct Card {
     link: Link,
     /// Megabits per second, as the driver says.
     speed: Option<u32>,
-    hardware: Option<String>,
 }
 
 struct Snapshot {
@@ -63,7 +62,6 @@ fn read() -> Result<Snapshot, String> {
     let cards = links.list.into_iter().map(|link| Card {
         // The kernel says -1 when it does not know.
         speed: fact(&link.name, "speed").and_then(|text| text.parse().ok()).filter(|&n| n > 0),
-        hardware: fact(&link.name, "address").filter(|_| !link.loopback),
         link,
     });
     let servers = route::name_servers();
@@ -261,7 +259,7 @@ fn access(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
             .card
             .map(|card| tr!("  par {}", "  through {}", name(names, card)))
             .unwrap_or_default();
-        lines.push(row(tr("Passerelle", "Gateway"), way, card));
+        lines.push(row(tr("Passerelle", "Gateway"), way + &card, String::new()));
     }
     let servers = snapshot.behind.as_ref().unwrap_or(&snapshot.servers);
     for (i, server) in servers.iter().enumerate() {
@@ -279,11 +277,8 @@ fn public(public: Option<&Public>, snapshot: &Snapshot) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for address in public.iter().flatten() {
         let mine = snapshot.addresses.iter().any(|known| known.address == *address);
-        let whose = if mine {
-            tr("  cette machine", "  this machine")
-        } else {
-            tr("  de la box ou d'un VPN", "  of the router or a VPN")
-        };
+        let whose =
+            if mine { "" } else { tr("  de la box ou d'un VPN", "  of the router or a VPN") };
         let name = if lines.is_empty() { title } else { "" };
         lines.push(row(name, address.to_string(), whose.into()));
     }
@@ -309,16 +304,8 @@ fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
             State::NoSignal => (WARNING, tr("sans signal", "no signal")),
             State::Disabled => (DIM, tr("désactivée", "off")),
         };
-        let mut facts = String::new();
-        if card.link.loopback {
-            facts.push_str(tr("  cette machine", "  this machine"));
-        }
-        if let Some(megabits) = card.speed.filter(|_| card.link.state == State::Connected) {
-            facts = format!("{facts}  {}", speed(megabits));
-        }
-        if let Some(hardware) = &card.hardware {
-            facts = format!("{facts}  {hardware}");
-        }
+        let known = card.speed.filter(|_| card.link.state == State::Connected);
+        let speed = known.map(|megabits| format!("  {}", speed(megabits))).unwrap_or_default();
         if !lines.is_empty() {
             lines.push(Line::default());
         }
@@ -326,13 +313,9 @@ fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
             Span::styled("● ", style),
             Span::styled(card.link.name.clone(), STRONG),
             Span::styled(format!("  {state}"), style),
-            Span::styled(facts, DIM),
+            Span::raw(speed),
         ]));
         for address in addresses.get(&card.link.index).into_iter().flatten() {
-            let local = match address.address {
-                std::net::IpAddr::V6(v6) => v6.is_unicast_link_local(),
-                std::net::IpAddr::V4(v4) => v4.is_link_local(),
-            };
             let (style, note) = match address.note {
                 Note::Duplicate => (
                     BAD,
@@ -340,9 +323,6 @@ fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
                 ),
                 Note::Temporary => (DIM, tr("  temporaire", "  temporary")),
                 Note::Deprecated => (DIM, tr("  ancienne", "  old")),
-                Note::Usual if local => {
-                    (DIM, tr("  réseau local seulement", "  local network only"))
-                }
                 Note::Usual => (DIM, ""),
             };
             lines.push(Line::from(vec![
@@ -375,10 +355,10 @@ fn routes(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
         if route.table != MAIN_TABLE {
             way = format!("{way}  table {}", route.table);
         }
-        lines.push(Line::from(vec![Span::raw(format!("{to:<26} ")), Span::styled(way, DIM)]));
+        lines.push(Line::from(vec![Span::raw(format!("{to:<26} ")), Span::raw(way)]));
     }
     if snapshot.routes.is_empty() {
-        lines.push(Line::styled(tr("aucune", "none"), DIM));
+        lines.push(Line::raw(tr("aucune", "none")));
     }
     lines
 }
@@ -400,7 +380,6 @@ pub mod tests {
                 sent: 0,
             },
             speed: Some(2500),
-            hardware: Some("02:00:00:00:00:01".into()),
         });
         let address = |card| Address {
             card,
@@ -438,7 +417,7 @@ pub mod tests {
         let text: Vec<String> = lines.map(|line| line.to_string()).collect();
         for expected in [
             "Passerelle  192.0.2.1  par carte1",
-            "● carte1  connectée  2,5 Gbit/s  02:00:00:00:00:01",
+            "● carte1  connectée  2,5 Gbit/s",
             "  192.0.2.7/24",
         ] {
             assert!(text.iter().any(|line| line == expected), "{expected}\n{text:#?}");

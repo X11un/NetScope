@@ -68,7 +68,6 @@ pub fn draw(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) {
 
 fn state(link: &Link) -> (&'static str, Style) {
     match link.state {
-        State::Connected if link.loopback => (tr("cette machine", "this machine"), GOOD),
         State::Connected => ("", GOOD),
         State::NoSignal => (tr("sans signal", "no signal"), WARNING),
         State::Disabled => (tr("désactivée", "off"), DIM),
@@ -79,7 +78,7 @@ fn draw_cards(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) 
     let corner = view.cards.get(view.selected).map_or_else(Line::default, |card| {
         let link = &card.link;
         let [received, sent] = [link.received, link.sent].map(|bytes| size(bytes as f64));
-        Line::styled(format!("total ↓ {received}  ↑ {sent}"), DIM)
+        Line::raw(format!("total ↓ {received}  ↑ {sent}"))
     });
     let inside = panel(target, area, title(tr("Cartes", "Cards")), corner);
     let width = usize::from(inside.width);
@@ -101,7 +100,7 @@ fn draw_cards(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) 
             marker(selected),
             Span::styled("● ", if view.stale { DIM } else { dot }),
             Span::styled(name, if selected { STRONG } else { Style::new() }),
-            Span::styled(format!("  {}", shorten(text, left)), DIM),
+            Span::raw(format!("  {}", shorten(text, left))),
         ];
         row(left, right, width, selected)
     };
