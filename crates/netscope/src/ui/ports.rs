@@ -13,6 +13,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use super::theme::{
     Clicks, DIM, STRONG, Target, WARNING, list, marker, panel, room, row, split, text_panel, title,
 };
+use crate::lang::tr;
 use crate::ports::{Port, Reach, Report, read};
 use crate::programs::Identity;
 use crate::task::Task;
@@ -39,8 +40,8 @@ fn protocol(port: &Port) -> &'static str {
 
 fn describe(reach: Reach) -> String {
     match reach {
-        Reach::Everywhere => "toutes les cartes".into(),
-        Reach::Machine => "cette machine".into(),
+        Reach::Everywhere => tr("toutes les cartes", "all cards").into(),
+        Reach::Machine => tr("cette machine", "this machine").into(),
         Reach::Address(address) => address.to_string(),
     }
 }
@@ -78,14 +79,20 @@ impl View {
 
     /// Asks to close the selected port to what arrives on this card.
     pub fn block(&self, card: Option<&str>) -> Result<Request, &'static str> {
-        let port = self.ports().get(self.position()).ok_or("aucun port à bloquer")?;
+        let port = self
+            .ports()
+            .get(self.position())
+            .ok_or(tr("aucun port à bloquer", "no port to block"))?;
         if port.reach == Reach::Machine {
-            return Err("ce port est déjà fermé aux autres machines");
+            return Err(tr(
+                "ce port est déjà fermé aux autres machines",
+                "this port is already closed to other machines",
+            ));
         }
         Ok(Request::Add {
             rule: Rule::Traffic {
                 direction: Direction::In,
-                card: card.ok_or("aucune carte réseau")?.to_owned(),
+                card: card.ok_or(tr("aucune carte réseau", "no network card"))?.to_owned(),
                 network: None,
                 protocol: Some(if port.udp { Kind::Udp } else { Kind::Tcp }),
                 port: Some(port.port),
@@ -93,42 +100,58 @@ impl View {
         })
     }
 
-    pub fn draw(&self, target: &mut Frame, area: Rect, card: Option<&str>, clicks: &mut Clicks) {
+    pub fn draw(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
         let report = match &self.task.last {
             Some((_, Ok(report))) => report,
             other => {
                 let line = match other {
-                    Some((_, Err(error))) => {
-                        Line::styled(format!("▲ Lecture impossible : {error}."), WARNING)
-                    }
-                    _ => Line::styled("Lecture…", DIM),
+                    Some((_, Err(error))) => Line::styled(
+                        tr!("▲ Lecture impossible : {error}.", "▲ Cannot read: {error}."),
+                        WARNING,
+                    ),
+                    _ => Line::styled(tr("Lecture…", "Reading…"), DIM),
                 };
-                text_panel(target, area, "Ports ouverts", vec![line]);
+                text_panel(target, area, tr("Ports ouverts", "Open ports"), vec![line]);
                 return;
             }
         };
         let ports = &report.ports;
         let mut notes = Vec::new();
         if let Some(failure) = &report.failure {
-            notes.push(Line::styled(format!("▲ Programmes inconnus : {failure}."), WARNING));
+            notes.push(Line::styled(
+                tr!("▲ Programmes inconnus : {failure}.", "▲ Unknown programs: {failure}."),
+                WARNING,
+            ));
         }
         if !report.all_named {
-            let text = "▲ Trop de programmes : certains sont affichés comme inconnus";
+            let text = tr(
+                "▲ Trop de programmes : certains sont affichés comme inconnus",
+                "▲ Too many programs: some are shown as unknown",
+            );
             notes.push(Line::styled(text, WARNING));
         }
         if !report.complete {
-            notes.push(Line::styled("▲ Liste incomplète : trop de ports", WARNING));
+            notes.push(Line::styled(
+                tr("▲ Liste incomplète : trop de ports", "▲ Incomplete list: too many ports"),
+                WARNING,
+            ));
         }
         if ports.is_empty() {
-            notes.push(Line::styled("Aucun programme n'attend de connexion.", DIM));
+            notes.push(Line::styled(
+                tr("Aucun programme n'attend de connexion.", "No program waits for connections."),
+                DIM,
+            ));
         }
         let selected = self.position();
         let below = super::theme::wrapped_height(&notes, area.width) - 2;
         let wanted = u16::try_from(ports.len()).unwrap_or(u16::MAX / 2).saturating_add(2 + below);
         let (top, side) = if ports.is_empty() { (area, None) } else { split(area, wanted, 11) };
         let outside = ports.iter().filter(|port| port.reach != Reach::Machine).count();
-        let corner = Line::styled(format!("{outside} vers l'extérieur sur {}", ports.len()), DIM);
-        let inside = panel(target, top, title("Ports ouverts"), corner);
+        let corner = Line::styled(
+            tr!("{outside} vers l'extérieur sur {}", "{outside} of {} open to others", ports.len()),
+            DIM,
+        );
+        let inside = panel(target, top, title(tr("Ports ouverts", "Open ports")), corner);
         let height = super::theme::wrapped_height(&notes, top.width) - 2;
         let [rows, below] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(inside);
@@ -136,15 +159,18 @@ impl View {
         list(target, rows, (ports.len(), selected, "port"), line, Target::Row, clicks);
         target.render_widget(Paragraph::new(notes).wrap(Wrap { trim: true }), below);
         if let (Some(side), Some(port)) = (side, ports.get(selected)) {
-            draw_details(target, side, port, card);
+            draw_details(target, side, port);
         }
     }
 }
 
 fn port_line(port: &Port, selected: bool, width: usize) -> Line<'static> {
-    let label = port.program.as_ref().map_or_else(|| "programme inconnu".into(), Identity::label);
+    let label = port
+        .program
+        .as_ref()
+        .map_or_else(|| tr("programme inconnu", "unknown program").into(), Identity::label);
     let owner = port.program.as_ref().map_or("", Identity::owner_text);
-    let owner = if port.temporary { "  temporaire" } else { owner };
+    let owner = if port.temporary { tr("  temporaire", "  temporary") } else { owner };
     let outside = port.reach != Reach::Machine;
     let reach = format!("  {}", shorten(&describe(port.reach), width / 3));
     let right = vec![if outside { Span::raw(reach) } else { Span::styled(reach, DIM) }];
@@ -158,7 +184,7 @@ fn port_line(port: &Port, selected: bool, width: usize) -> Line<'static> {
     row([left, vec![Span::raw(name), Span::styled(owner, DIM)]].concat(), right, width, selected)
 }
 
-fn draw_details(target: &mut Frame, area: Rect, port: &Port, card: Option<&str>) {
+fn draw_details(target: &mut Frame, area: Rect, port: &Port) {
     let name = Line::from(vec![Span::styled(
         format!("Port {} {}", port.port, protocol(port)),
         super::theme::ACCENT,
@@ -174,37 +200,34 @@ fn draw_details(target: &mut Frame, area: Rect, port: &Port, card: Option<&str>)
     let name = port.program.as_ref().and_then(|program| program.executable.clone());
     let file = match (&port.path, name) {
         (Some(path), _) => path.clone(),
-        (None, Some(name)) => format!("{name} (son dossier n'est connu que de root)"),
-        (None, None) => "inconnu".into(),
+        (None, Some(name)) => tr!(
+            "{name} (son dossier n'est connu que de root)",
+            "{name} (only root knows its folder)"
+        ),
+        (None, None) => tr("inconnu", "unknown").into(),
     };
     let addresses: Vec<String> = port.addresses.iter().map(IpAddr::to_string).collect();
     let processes: Vec<String> = port.processes.iter().map(u32::to_string).collect();
+    let open_to = match port.reach {
+        Reach::Address(address) if address.is_multicast() => {
+            tr("un groupe de machines du réseau local", "a group of machines of the local network")
+                .into()
+        }
+        reach => describe(reach),
+    };
     let mut lines = vec![
-        fact("Ouvert à", describe(port.reach)),
-        fact("Adresse", addresses.join(", ")),
-        fact("Fichier", file),
-        fact("Processus", processes.join(", ")),
-        Line::default(),
+        fact(tr("Ouvert à", "Open to"), open_to),
+        fact(tr("Adresse", "Address"), addresses.join(", ")),
+        fact(tr("Fichier", "File"), file),
+        fact(tr("Processus", "Processes"), processes.join(", ")),
     ];
-    lines.push(Line::styled(
-        match port.reach {
-            Reach::Machine => "Seuls les programmes de cette machine peuvent le joindre.",
-            Reach::Address(address) if address.is_multicast() => {
-                "Reçoit ce qui est envoyé à un groupe de machines du réseau local."
-            }
-            _ => {
-                "D'autres machines peuvent le joindre, sauf si un pare-feu comme firewalld \
-                 l'empêche : NetScope ne lit pas ses règles."
-            }
-        },
-        DIM,
-    ));
-    if port.temporary {
-        let text = "Numéro choisi par le système : souvent un programme qui attend une réponse.";
-        lines.push(Line::styled(text, DIM));
-    }
-    if let (true, Some(card)) = (port.reach != Reach::Machine, card) {
-        lines.push(Line::styled(format!("b : le bloquer sur {card}, à l'essai 15 s."), DIM));
+    // Its rules are not read: "open" alone would say too much.
+    if port.reach != Reach::Machine {
+        lines.push(Line::default());
+        lines.push(Line::styled(
+            tr("Sauf si un pare-feu l'empêche.", "Unless a firewall prevents it."),
+            DIM,
+        ));
     }
     target.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inside);
 }

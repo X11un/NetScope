@@ -9,7 +9,8 @@ netscope (interface, aucun privilège) ──socket Unix──► netscoped (ser
  noyau                                             XDP, tcx, LSM (filtres), fexit (programmes)
 ```
 
-- `crates/netscope` : écran et commande de secours. Marche sans le service pour le débit.
+- `crates/netscope` : écran, en français ou en anglais (`lang.rs`), et commande de secours.
+  Marche sans le service pour le débit. Le journal du service, lui, reste en français.
 - `crates/netscoped` : `engine` contient les règles (essai, confirmation, annulation) sans
   entrée-sortie ; `kernel` place les filtres, avec `traffic` (cartes), `tables` et `deny` (programmes) ;
   `observer` compte par programme ; `server` tient le socket ;

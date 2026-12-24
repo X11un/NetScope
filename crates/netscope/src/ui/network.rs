@@ -1,4 +1,4 @@
-//! Page "Réseau": cards, addresses, gateways, routes and name servers.
+//! Page tr("Réseau", "Network"): cards, addresses, gateways, routes and name servers.
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -14,6 +14,7 @@ use ratatui::widgets::Paragraph;
 
 use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, WIDE, panel, split, text_panel, title};
 use crate::diagnosis::{TARGETS_V4, TARGETS_V6};
+use crate::lang::{decimal, tr};
 use crate::link::{self, Link, State};
 use crate::probe::public_address;
 use crate::route::{self, Address, MAIN_TABLE, Note, Route};
@@ -123,25 +124,36 @@ impl View {
         let mut notes = Vec::new();
         let snapshot = match &self.task.last {
             None => {
-                notes.push(Line::styled("Lecture…", DIM));
+                notes.push(Line::styled(tr("Lecture…", "Reading…"), DIM));
                 None
             }
             Some((_, Err(error))) => {
-                notes.push(Line::styled(format!("▲ Lecture impossible : {error}."), WARNING));
+                notes.push(Line::styled(
+                    tr!("▲ Lecture impossible : {error}.", "▲ Cannot read: {error}."),
+                    WARNING,
+                ));
                 None
             }
             Some((at, Ok(snapshot))) => {
                 if at.elapsed() > FRESH {
                     let age = at.elapsed().as_secs();
-                    notes.push(Line::styled(format!("▲ Lu il y a {age} s"), WARNING));
+                    notes.push(Line::styled(
+                        tr!("▲ Lu il y a {age} s", "▲ Read {age} s ago"),
+                        WARNING,
+                    ));
                 }
                 if !snapshot.complete {
-                    notes.push(Line::styled("▲ Liste incomplète", WARNING));
+                    notes
+                        .push(Line::styled(tr("▲ Liste incomplète", "▲ Incomplete list"), WARNING));
                 }
                 Some(snapshot)
             }
         };
-        let rest = if notes.is_empty() { area } else { text_panel(target, area, "Réseau", notes) };
+        let rest = if notes.is_empty() {
+            area
+        } else {
+            text_panel(target, area, tr("Réseau", "Network"), notes)
+        };
         let Some(snapshot) = snapshot else { return };
         let names = names(snapshot);
         let mut access = access(snapshot, &names);
@@ -162,17 +174,22 @@ impl View {
             .filter(|right| fits(&cards, *right) && fits(&access, left) && fits(&routes, left));
         let Some(right) = right else {
             let mut all = access;
-            for (name, lines) in [("Cartes", cards), ("Routes", routes)] {
+            for (name, lines) in [(tr("Cartes", "Cards"), cards), ("Routes", routes)] {
                 all.push(Line::default());
                 all.push(title(name));
                 all.extend(lines);
             }
-            self.last_first.set(self.draw_part(target, rest, "Vers Internet", all));
+            self.last_first.set(self.draw_part(
+                target,
+                rest,
+                tr("Vers Internet", "To the Internet"),
+                all,
+            ));
             return;
         };
-        let rest = text_panel(target, left, "Vers Internet", access);
+        let rest = text_panel(target, left, tr("Vers Internet", "To the Internet"), access);
         let last = self.draw_part(target, rest, "Routes", routes);
-        let last = last.max(self.draw_part(target, right, "Cartes", cards));
+        let last = last.max(self.draw_part(target, right, tr("Cartes", "Cards"), cards));
         self.last_first.set(last);
     }
 
@@ -192,7 +209,7 @@ impl View {
         let first = self.first.min(last);
         let after = lines.len().saturating_sub(first + height);
         let corner = if last > 0 {
-            Line::styled(format!("↑ {first}  ↓ {after} lignes"), DIM)
+            Line::styled(tr!("↑ {first}  ↓ {after} lignes", "↑ {first}  ↓ {after} lines"), DIM)
         } else {
             Line::default()
         };
@@ -208,7 +225,7 @@ fn speed(megabits: u32) -> String {
         return format!("{megabits} Mbit/s");
     }
     let gigabits = f64::from(megabits) / 1000.0;
-    format!("{gigabits} Gbit/s").replace('.', ",")
+    decimal(format!("{gigabits} Gbit/s"))
 }
 
 fn row(name: &str, value: String, more: String) -> Line<'static> {
@@ -234,39 +251,48 @@ fn access(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
     let defaults =
         || snapshot.routes.iter().filter(|route| route.to.prefix() == 0 && !route.refuses);
     if defaults().next().is_none() {
-        lines.push(Line::styled("▲ Aucune passerelle", WARNING));
+        lines.push(Line::styled(tr("▲ Aucune passerelle", "▲ No gateway"), WARNING));
     }
     for route in defaults() {
-        let way = route.gateway.map_or_else(|| "directe".into(), |gateway| gateway.to_string());
-        let card =
-            route.card.map(|card| format!("  par {}", name(names, card))).unwrap_or_default();
-        lines.push(row("Passerelle", way, card));
+        let way = route
+            .gateway
+            .map_or_else(|| tr("directe", "direct").into(), |gateway| gateway.to_string());
+        let card = route
+            .card
+            .map(|card| tr!("  par {}", "  through {}", name(names, card)))
+            .unwrap_or_default();
+        lines.push(row(tr("Passerelle", "Gateway"), way, card));
     }
-    let (servers, more) = match &snapshot.behind {
-        Some(behind) => (behind, "  par systemd-resolved"),
-        None => (&snapshot.servers, ""),
-    };
+    let servers = snapshot.behind.as_ref().unwrap_or(&snapshot.servers);
     for (i, server) in servers.iter().enumerate() {
-        lines.push(row(if i == 0 { "DNS" } else { "" }, server.clone(), more.into()));
+        lines.push(row(if i == 0 { "DNS" } else { "" }, server.clone(), String::new()));
     }
 
     lines
 }
 
 fn public(public: Option<&Public>, snapshot: &Snapshot) -> Vec<Line<'static>> {
-    const NAME: &str = "IP publique";
+    let title = tr("IP publique", "Public IP");
     let Some(public) = public else {
-        return vec![row(NAME, "…".into(), String::new())];
+        return vec![row(title, "…".into(), String::new())];
     };
     let mut lines = Vec::new();
     for address in public.iter().flatten() {
         let mine = snapshot.addresses.iter().any(|known| known.address == *address);
-        let whose = if mine { "  cette machine" } else { "  de la box ou d'un VPN" };
-        let name = if lines.is_empty() { NAME } else { "" };
+        let whose = if mine {
+            tr("  cette machine", "  this machine")
+        } else {
+            tr("  de la box ou d'un VPN", "  of the router or a VPN")
+        };
+        let name = if lines.is_empty() { title } else { "" };
         lines.push(row(name, address.to_string(), whose.into()));
     }
     if lines.is_empty() {
-        lines.push(row(NAME, "inconnue".into(), "  Cloudflare ne répond pas".into()));
+        lines.push(row(
+            title,
+            tr("inconnue", "unknown").into(),
+            tr("  Cloudflare ne répond pas", "  Cloudflare does not answer").into(),
+        ));
     }
     lines
 }
@@ -279,13 +305,13 @@ fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for card in &snapshot.cards {
         let (style, state) = match card.link.state {
-            State::Connected => (GOOD, "connectée"),
-            State::NoSignal => (WARNING, "sans signal"),
-            State::Disabled => (DIM, "désactivée"),
+            State::Connected => (GOOD, tr("connectée", "connected")),
+            State::NoSignal => (WARNING, tr("sans signal", "no signal")),
+            State::Disabled => (DIM, tr("désactivée", "off")),
         };
         let mut facts = String::new();
         if card.link.loopback {
-            facts.push_str("  cette machine");
+            facts.push_str(tr("  cette machine", "  this machine"));
         }
         if let Some(megabits) = card.speed.filter(|_| card.link.state == State::Connected) {
             facts = format!("{facts}  {}", speed(megabits));
@@ -308,10 +334,15 @@ fn cards(snapshot: &Snapshot) -> Vec<Line<'static>> {
                 std::net::IpAddr::V4(v4) => v4.is_link_local(),
             };
             let (style, note) = match address.note {
-                Note::Duplicate => (BAD, "  déjà prise par une autre machine"),
-                Note::Temporary => (DIM, "  temporaire"),
-                Note::Deprecated => (DIM, "  ancienne"),
-                Note::Usual if local => (DIM, "  réseau local seulement"),
+                Note::Duplicate => (
+                    BAD,
+                    tr("  déjà prise par une autre machine", "  already taken by another machine"),
+                ),
+                Note::Temporary => (DIM, tr("  temporaire", "  temporary")),
+                Note::Deprecated => (DIM, tr("  ancienne", "  old")),
+                Note::Usual if local => {
+                    (DIM, tr("  réseau local seulement", "  local network only"))
+                }
                 Note::Usual => (DIM, ""),
             };
             lines.push(Line::from(vec![
@@ -328,14 +359,14 @@ fn routes(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     for route in &snapshot.routes {
         let to = match (route.to.prefix(), route.to.address().is_ipv4()) {
-            (0, true) => "tout IPv4".into(),
-            (0, false) => "tout IPv6".into(),
+            (0, true) => tr("tout IPv4", "all IPv4").into(),
+            (0, false) => tr("tout IPv6", "all IPv6").into(),
             _ => route.to.to_string(),
         };
         let mut way = match (route.refuses, route.several, route.gateway) {
-            (true, _, _) => "refusé".into(),
-            (_, true, _) => "plusieurs chemins".into(),
-            (_, _, Some(gateway)) => format!("par {gateway}"),
+            (true, _, _) => tr("refusé", "refused").into(),
+            (_, true, _) => tr("plusieurs chemins", "several ways").into(),
+            (_, _, Some(gateway)) => tr!("par {gateway}", "through {gateway}"),
             (_, _, None) => "direct".into(),
         };
         if let Some(card) = route.card {
@@ -347,7 +378,7 @@ fn routes(snapshot: &Snapshot, names: &Names) -> Vec<Line<'static>> {
         lines.push(Line::from(vec![Span::raw(format!("{to:<26} ")), Span::styled(way, DIM)]));
     }
     if snapshot.routes.is_empty() {
-        lines.push(Line::styled("aucune", DIM));
+        lines.push(Line::styled(tr("aucune", "none"), DIM));
     }
     lines
 }

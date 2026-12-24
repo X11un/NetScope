@@ -12,6 +12,7 @@ use super::theme::{
     room, row, sparkline, title,
 };
 use super::{graph, programs};
+use crate::lang::tr;
 use crate::link::{Link, State};
 use crate::text::{Unit, shorten, size};
 use crate::traffic::Card;
@@ -32,7 +33,8 @@ pub struct View<'a> {
 
 pub fn draw(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) {
     let Some(card) = view.cards.get(view.selected) else {
-        let text = if view.stale { "" } else { "  Aucune carte réseau." };
+        let text =
+            if view.stale { "" } else { tr("  Aucune carte réseau.", "  No network card.") };
         target.render_widget(Paragraph::new(text), area);
         return;
     };
@@ -66,10 +68,10 @@ pub fn draw(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) {
 
 fn state(link: &Link) -> (&'static str, Style) {
     match link.state {
-        State::Connected if link.loopback => ("cette machine", GOOD),
+        State::Connected if link.loopback => (tr("cette machine", "this machine"), GOOD),
         State::Connected => ("", GOOD),
-        State::NoSignal => ("sans signal", WARNING),
-        State::Disabled => ("désactivée", DIM),
+        State::NoSignal => (tr("sans signal", "no signal"), WARNING),
+        State::Disabled => (tr("désactivée", "off"), DIM),
     }
 }
 
@@ -79,7 +81,7 @@ fn draw_cards(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) 
         let [received, sent] = [link.received, link.sent].map(|bytes| size(bytes as f64));
         Line::styled(format!("total ↓ {received}  ↑ {sent}"), DIM)
     });
-    let inside = panel(target, area, title("Cartes"), corner);
+    let inside = panel(target, area, title(tr("Cartes", "Cards")), corner);
     let width = usize::from(inside.width);
     let line = |i: usize| {
         let card = &view.cards[i];
@@ -103,6 +105,6 @@ fn draw_cards(target: &mut Frame, area: Rect, view: &View, clicks: &mut Clicks) 
         ];
         row(left, right, width, selected)
     };
-    let what = (view.cards.len(), view.selected, "carte");
+    let what = (view.cards.len(), view.selected, tr("carte", "card"));
     list(target, inside, what, line, Target::Row, clicks);
 }

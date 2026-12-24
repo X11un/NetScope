@@ -5,6 +5,7 @@ use std::net::IpAddr;
 
 use netscope_proto::{FIRST_HUMAN, Flow, Past, Programs, Protocol};
 
+use crate::lang::tr;
 use crate::text::escape;
 
 /// Readings kept to draw the activity of a program.
@@ -57,8 +58,8 @@ impl Identity {
     pub fn owner_text(&self) -> &'static str {
         match self.owner {
             Owner::User => "",
-            Owner::System => "  système",
-            Owner::Kernel => "  noyau",
+            Owner::System => tr("  système", "  system"),
+            Owner::Kernel => tr("  noyau", "  kernel"),
         }
     }
 

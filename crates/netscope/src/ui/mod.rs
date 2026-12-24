@@ -29,6 +29,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Clear;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 
+use crate::lang::{Words, tr, words};
 use crate::link;
 use crate::names::Names;
 use crate::service::{Answer, Worker};
@@ -60,14 +61,14 @@ enum Page {
 
 /// Each page, its title, and the key of its digit on a French keyboard, where
 /// digits need Shift.
-const PAGES: [(Page, &str, char); 6] = [
-    (Page::Home, "Accueil", '&'),
-    (Page::Programs, "Programmes", 'é'),
-    (Page::Filters, "Filtres", '"'),
-    (Page::Network, "Réseau", '\''),
-    (Page::Diagnostic, "Diagnostic", '('),
+const PAGES: [(Page, Words, char); 6] = [
+    (Page::Home, ("Accueil", "Home"), '&'),
+    (Page::Programs, ("Programmes", "Programs"), 'é'),
+    (Page::Filters, ("Filtres", "Filters"), '"'),
+    (Page::Network, ("Réseau", "Network"), '\''),
+    (Page::Diagnostic, ("Diagnostic", "Diagnosis"), '('),
     // Last: it is only there with its option.
-    (Page::Frames, "Trames", '-'),
+    (Page::Frames, ("Trames", "Frames"), '-'),
 ];
 
 struct App {
@@ -155,7 +156,7 @@ impl App {
     }
 
     /// Those that the options show.
-    fn pages(&self) -> &'static [(Page, &'static str, char)] {
+    fn pages(&self) -> &'static [(Page, Words, char)] {
         // While the service does not answer, a capture made before stays.
         let known = self.filters.options();
         let frames = known.map_or(self.page == PAGES.len() - 1, |options| options.capture);
@@ -238,7 +239,10 @@ impl App {
             // A program is chosen among those that use the network.
             KeyCode::Char('b') if PAGES[self.page].0 == Page::Filters => {
                 self.show(Page::Programs);
-                self.notice = Some((Instant::now(), "choisissez un programme, puis b"));
+                self.notice = Some((
+                    Instant::now(),
+                    tr("choisissez un programme, puis b", "choose a program, then b"),
+                ));
             }
             KeyCode::Char('p') if PAGES[self.page].0 == Page::Programs => {
                 self.programs.next_tab();
@@ -249,10 +253,13 @@ impl App {
                 // Nothing brings it back: asked twice.
                 if self.erasing.take().is_some_and(|since| since.elapsed() < NOTICE_TIME) {
                     self.request = Some(Request::ForgetHistory {});
-                    self.notice = Some((Instant::now(), "historique effacé"));
+                    self.notice = Some((Instant::now(), tr("historique effacé", "history erased")));
                 } else {
                     self.erasing = Some(Instant::now());
-                    let text = "encore e pour effacer tout l'historique, pour toujours";
+                    let text = tr(
+                        "encore e pour effacer tout l'historique, pour toujours",
+                        "e again to erase the whole history, for ever",
+                    );
                     self.notice = Some((Instant::now(), text));
                 }
             }
@@ -351,8 +358,7 @@ impl App {
                 &mut clicks,
             ),
             Page::Programs => {
-                let card = self.card_name();
-                self.programs.draw(frame, body, self.unit, &self.names, card, &mut clicks);
+                self.programs.draw(frame, body, self.unit, &self.names, &mut clicks);
             }
             Page::Filters => self.filters.draw(frame, body, &mut clicks),
             Page::Network => self.network.draw(frame, body),
@@ -384,7 +390,7 @@ impl App {
         let pages = self.pages();
         let width = usize::from(area.width);
         let marks: usize = pages.iter().map(|(page, ..)| mark(*page).chars().count()).sum();
-        let titles: usize = pages.iter().map(|(_, title, _)| title.chars().count()).sum();
+        let titles: usize = pages.iter().map(|(_, title, _)| words(*title).chars().count()).sum();
         let summary = self.filters.summary();
         let brand = " NetScope  ";
         let mut spans = Vec::new();
@@ -400,7 +406,7 @@ impl App {
         for (i, (page, title, _)) in pages.iter().enumerate() {
             let number = i + 1;
             let text = if names || i == self.page {
-                format!(" {number} {title}{}{end}", mark(*page))
+                format!(" {number} {}{}{end}", words(*title), mark(*page))
             } else {
                 format!(" {number}{end}")
             };
@@ -424,11 +430,20 @@ impl App {
     fn footer(&self, width: u16) -> Line<'static> {
         if let Some((since, reason)) = &self.failure {
             let seconds = since.elapsed().as_secs();
-            let text = format!(" ▲ Données figées depuis {seconds} s : {reason}");
+            let text = tr!(
+                " ▲ Données figées depuis {seconds} s : {reason}",
+                " ▲ Data frozen for {seconds} s: {reason}"
+            );
             return Line::styled(text, WARNING);
         }
         if !self.complete {
-            return Line::styled(" ▲ Liste incomplète : une carte peut manquer", WARNING);
+            return Line::styled(
+                tr(
+                    " ▲ Liste incomplète : une carte peut manquer",
+                    " ▲ Incomplete list: a card may be missing",
+                ),
+                WARNING,
+            );
         }
         if let Some((since, text)) = self.notice
             && since.elapsed() < NOTICE_TIME
@@ -436,17 +451,21 @@ impl App {
             return Line::styled(format!(" ▲ {text}"), WARNING);
         }
         let mut shown = match PAGES[self.page].0 {
-            Page::Home => vec![("↑↓", "carte")],
+            Page::Home => vec![("↑↓", tr("carte", "card"))],
             Page::Programs => {
-                let mut keys = vec![("↑↓", "choisir"), ("p", "vue"), ("b", "bloquer")];
+                let mut keys = vec![
+                    ("↑↓", tr("choisir", "choose")),
+                    ("p", tr("vue", "view")),
+                    ("b", tr("bloquer", "block")),
+                ];
                 if self.programs.shows_history() {
-                    keys.push(("e", "effacer"));
+                    keys.push(("e", tr("effacer", "erase")));
                 }
                 keys
             }
             Page::Filters => self.filters.keys(),
-            Page::Network => vec![("↑↓", "défiler")],
-            Page::Diagnostic => vec![("r", "refaire l'essai")],
+            Page::Network => vec![("↑↓", tr("défiler", "scroll"))],
+            Page::Diagnostic => vec![("r", tr("refaire l'essai", "test again"))],
             Page::Frames => self.frames.keys(),
         };
         let typing = match PAGES[self.page].0 {
@@ -455,10 +474,15 @@ impl App {
             _ => false,
         };
         if !typing {
-            shown.extend([("←→", "page"), ("o", "paramètres"), ("?", "aide"), ("q", "quitter")]);
+            shown.extend([
+                ("←→", "page"),
+                ("o", tr("paramètres", "settings")),
+                ("?", tr("aide", "help")),
+                ("q", tr("quitter", "quit")),
+            ]);
         }
         // The help has them all.
-        for less in ["←→", "Fin", "o", "h"] {
+        for less in ["←→", tr("Fin", "End"), "o", "h"] {
             if keys(&shown).width() > width.into() {
                 shown.retain(|(key, _)| *key != less);
             }
@@ -468,39 +492,75 @@ impl App {
 }
 
 fn draw_help(frame: &mut Frame, area: Rect) {
-    const HELP: [(&str, &str); 17] = [
-        ("1 à 6, ←→", "changer de page"),
-        ("o", "paramètres : options, thème, dossier des trames"),
-        ("↑↓", "choisir une ligne, ou défiler"),
-        ("u", "débits en octets ou en bits"),
-        ("b", "bloquer un programme, ou un port ouvert"),
-        ("p", "programmes : maintenant, ports ouverts, historique"),
-        ("e", "effacer l'historique des programmes"),
-        ("n", "nouveau filtre sur une adresse, un port…"),
-        ("Entrée", "garder un filtre à l'essai"),
-        ("espace", "activer ou désactiver le filtre"),
-        ("Suppr", "supprimer le filtre"),
-        ("x", "désactiver tous les filtres"),
-        ("r", "refaire le diagnostic"),
-        ("/  h  s", "trames : filtrer, aide des filtres, enregistrer"),
-        ("souris", "cliquer sur un onglet ou une ligne"),
-        ("Maj+souris", "sélectionner du texte à copier"),
-        ("q", "quitter"),
+    let help = [
+        (tr("1 à 6, ←→", "1 to 6, ←→"), tr("changer de page", "change page")),
+        (
+            "o",
+            tr(
+                "paramètres : options, langue, thème, dossier",
+                "settings: options, language, theme, frames folder",
+            ),
+        ),
+        ("↑↓", tr("choisir une ligne, ou défiler", "choose a row, or scroll")),
+        ("u", tr("débits en octets ou en bits", "rates in bytes or in bits")),
+        ("b", tr("bloquer un programme, ou un port ouvert", "block a program, or an open port")),
+        (
+            "p",
+            tr(
+                "programmes : maintenant, ports ouverts, historique",
+                "programs: now, open ports, history",
+            ),
+        ),
+        ("e", tr("effacer l'historique des programmes", "erase the history of programs")),
+        ("n", tr("nouveau filtre sur une adresse, un port…", "new filter on an address, a port…")),
+        (tr("Entrée", "Enter"), tr("garder un filtre à l'essai", "keep a filter on trial")),
+        (tr("espace", "space"), tr("activer ou désactiver le filtre", "turn the filter on or off")),
+        (tr("Suppr", "Del"), tr("supprimer le filtre", "delete the filter")),
+        ("x", tr("désactiver tous les filtres", "turn all filters off")),
+        ("r", tr("refaire le diagnostic", "run the diagnosis again")),
+        (
+            "/  h  s",
+            tr(
+                "trames : filtrer, aide des filtres, enregistrer",
+                "frames: filter, help of filters, save",
+            ),
+        ),
+        (
+            tr("souris", "mouse"),
+            tr("cliquer sur un onglet ou une ligne", "click on a tab or a row"),
+        ),
+        (
+            tr("Maj+souris", "Shift+mouse"),
+            tr("sélectionner du texte à copier", "select text to copy"),
+        ),
+        ("q", tr("quitter", "quit")),
     ];
-    let mut text: Vec<Line> = HELP
-        .iter()
+    let mut text: Vec<Line> = help
+        .into_iter()
         .map(|(key, action)| {
-            Line::from(vec![Span::styled(format!("{key:<12}"), ACCENT), Span::raw(*action)])
+            Line::from(vec![Span::styled(format!("{key:<12}"), ACCENT), Span::raw(action)])
         })
         .collect();
     text.push(Line::default());
-    text.push(Line::styled("Un nouveau filtre s'annule après 15 s si on ne le garde pas.", DIM));
-    text.push(Line::styled("Secours, dans un autre terminal : netscope secours", DIM));
+    text.push(Line::styled(
+        tr(
+            "Un nouveau filtre s'annule après 15 s si on ne le garde pas.",
+            "A new filter is cancelled after 15 s unless it is kept.",
+        ),
+        DIM,
+    ));
+    text.push(Line::styled(
+        tr(
+            "Secours, dans un autre terminal : netscope secours",
+            "Rescue, in another terminal: netscope secours",
+        ),
+        DIM,
+    ));
     let width = area.width.min(66);
     let height = wrapped_height(&text, width).min(area.height);
     let place = area.centered(Constraint::Length(width), Constraint::Length(height));
     frame.render_widget(Clear, place);
-    text_panel(frame, place, "Aide", text);
+    text_panel(frame, place, tr("Aide", "Help"), text);
 }
 
 /// Gives the terminal back, however the screen ends. After a panic, the hook
@@ -539,7 +599,10 @@ fn end_anyway(stop: Arc<AtomicBool>) -> io::Result<()> {
 
 pub fn run() -> io::Result<()> {
     if !io::stdout().is_terminal() || !io::stdin().is_terminal() {
-        return Err(io::Error::other("l'écran interactif demande un terminal"));
+        return Err(io::Error::other(tr(
+            "l'écran interactif demande un terminal",
+            "the interactive screen needs a terminal",
+        )));
     }
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [SIGTERM, SIGHUP, SIGINT] {
@@ -614,6 +677,7 @@ pub fn run() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lang::Language;
     use crate::link::{self, Link};
     use netscope_proto::State;
     use ratatui::Terminal;
@@ -648,8 +712,10 @@ mod tests {
     fn every_window_size_can_be_drawn() {
         std::thread::scope(|scope| {
             // The last one is the ports, inside the programs.
-            for page in 0..=PAGES.len() {
+            let pages = (0..=PAGES.len()).flat_map(|page| Language::ALL.map(|to| (page, to)));
+            for (page, language) in pages {
                 scope.spawn(move || {
+                    crate::lang::set(language);
                     for cards in [0, 1, 40] {
                         let mut app = app(cards);
                         app.page = if page == PAGES.len() { 1 } else { page };
@@ -680,6 +746,32 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// French letters, or words left in the panels, betray a forgotten text.
+    #[test]
+    fn nothing_stays_in_french_in_an_english_screen() {
+        crate::lang::set(Language::English);
+        for page in 0..PAGES.len() {
+            for (help, shown) in [(false, false), (true, false), (false, true)] {
+                for count in [0, 1, 2] {
+                    let mut app = app(count);
+                    app.page = page;
+                    app.filters = filters::tests::with(count.into(), State::Confirmed);
+                    app.programs = programs::tests::with(count);
+                    app.network = network::tests::with(count);
+                    app.diagnostic = diagnostic::tests::with(count);
+                    app.frames = frames::tests::with(count);
+                    (app.help, app.options.shown) = (help, shown);
+                    let text = screen(&app, 130, 45);
+                    let french = |c: char| "éèêàçùôî".contains(c);
+                    let words = ["aucun", "octets", "programme ", "carte ", " une ", " les "];
+                    let found = words.iter().find(|word| text.to_lowercase().contains(**word));
+                    assert!(!text.contains(french) && found.is_none(), "{found:?}\n{text}");
+                }
+            }
+        }
+        crate::lang::set(Language::French);
     }
 
     #[test]

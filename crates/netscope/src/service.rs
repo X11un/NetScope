@@ -9,10 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use netscope_proto::{
-    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Mode, Names, PortOwner, Programs, Refusal,
+    Cause, Direction, Filter, History, Kind, MAX_ANSWER, Names, PortOwner, Programs, Refusal,
     Request, Response, Rule, SOCKET, State, Status,
 };
 
+use crate::lang::tr;
 use crate::link;
 use crate::text::escape;
 
@@ -34,34 +35,69 @@ pub enum Failure {
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Absent => "le service netscoped n'est pas lancé : aucun filtre n'est actif",
-            Self::Silent => {
-                "le service netscoped ne répond pas : un filtre confirmé peut être encore actif"
-            }
+            Self::Absent => tr(
+                "le service netscoped n'est pas lancé : aucun filtre n'est actif",
+                "the netscoped service is not running: no filter is active",
+            ),
+            Self::Silent => tr(
+                "le service netscoped ne répond pas : un filtre confirmé peut être encore actif",
+                "the netscoped service does not answer: a confirmed filter may still be active",
+            ),
             Self::Refused(refusal) => match refusal {
-                Refusal::NotAllowed => "le service refuse les demandes de cet utilisateur",
-                Refusal::BadRequest => {
-                    "le service n'a pas compris : c'est peut-être une ancienne version, à relancer"
+                Refusal::NotAllowed => tr(
+                    "le service refuse les demandes de cet utilisateur",
+                    "the service refuses requests from this user",
+                ),
+                Refusal::BadRequest => tr(
+                    "le service n'a pas compris : c'est peut-être une ancienne version, à relancer",
+                    "the service did not understand: it may be an old version, to restart",
+                ),
+                Refusal::UnknownCard => tr("carte réseau inconnue", "unknown network card"),
+                Refusal::UnsupportedCard => tr(
+                    "cette carte n'est ni Ethernet ni Wi-Fi",
+                    "this card is neither Ethernet nor Wi-Fi",
+                ),
+                Refusal::CardInUse => tr(
+                    "un autre programme XDP utilise déjà cette carte : il n'est pas remplacé",
+                    "another XDP program already uses this card: it is not replaced",
+                ),
+                Refusal::TooManyFilters => tr(
+                    "la liste est pleine : supprimez un filtre",
+                    "the list is full: delete a filter",
+                ),
+                Refusal::AlreadyListed => {
+                    tr("ce filtre est déjà dans la liste", "this filter is already in the list")
                 }
-                Refusal::UnknownCard => "carte réseau inconnue",
-                Refusal::UnsupportedCard => "cette carte n'est ni Ethernet ni Wi-Fi",
-                Refusal::CardInUse => {
-                    "un autre programme XDP utilise déjà cette carte : il n'est pas remplacé"
+                Refusal::UnknownFilter => {
+                    tr("ce filtre n'existe plus", "this filter no longer exists")
                 }
-                Refusal::TooManyFilters => "la liste est pleine : supprimez un filtre",
-                Refusal::AlreadyListed => "ce filtre est déjà dans la liste",
-                Refusal::UnknownFilter => "ce filtre n'existe plus",
-                Refusal::NothingToConfirm => "ce filtre n'est plus à l'essai : le délai est passé",
-                Refusal::NoProgramControl => {
-                    "ce noyau ne permet pas de bloquer un programme (BPF LSM absent)"
+                Refusal::NothingToConfirm => tr(
+                    "ce filtre n'est plus à l'essai : le délai est passé",
+                    "this filter is no longer on trial: the time is over",
+                ),
+                Refusal::NoProgramControl => tr(
+                    "ce noyau ne permet pas de bloquer un programme (BPF LSM absent)",
+                    "this kernel cannot block a program (no BPF LSM)",
+                ),
+                Refusal::NoHistory => tr(
+                    "l'historique est désactivé : touche o pour l'activer",
+                    "the history is off: press o to turn it on",
+                ),
+                Refusal::NoCapture => tr(
+                    "la capture est désactivée : touche o pour l'activer",
+                    "the capture is off: press o to turn it on",
+                ),
+                Refusal::NoNames => tr(
+                    "les noms des sites sont désactivés : touche o pour les activer",
+                    "the names of sites are off: press o to turn them on",
+                ),
+                Refusal::CaptureInUse => {
+                    tr("une autre capture est déjà en cours", "another capture is already running")
                 }
-                Refusal::NoHistory => "l'historique est désactivé : touche o pour l'activer",
-                Refusal::NoCapture => "la capture est désactivée : touche o pour l'activer",
-                Refusal::NoNames => {
-                    "les noms des sites sont désactivés : touche o pour les activer"
-                }
-                Refusal::CaptureInUse => "une autre capture est déjà en cours",
-                Refusal::Internal => "le service a échoué ; son journal dit pourquoi",
+                Refusal::Internal => tr(
+                    "le service a échoué ; son journal dit pourquoi",
+                    "the service failed; its log says why",
+                ),
             },
         })
     }
@@ -217,31 +253,36 @@ impl Worker {
 pub fn describe(state: State) -> String {
     match state {
         State::Trial { milliseconds_left } => {
-            format!("à l'essai, annulé dans {} s", milliseconds_left.div_ceil(1000))
+            tr!(
+                "à l'essai, annulé dans {} s",
+                "on trial, cancelled in {} s",
+                milliseconds_left.div_ceil(1000)
+            )
         }
-        State::Confirmed => "actif".into(),
-        State::Off(Cause::Requested) => "désactivé".into(),
-        State::Off(Cause::NotConfirmed) => "annulé : pas confirmé à temps".into(),
-        State::Off(Cause::Restarted) => "désactivé au démarrage du service".into(),
-        State::Off(Cause::Lost) => "retiré par le noyau : la carte a-t-elle disparu ?".into(),
-    }
-}
-
-pub fn describe_mode(mode: Mode) -> &'static str {
-    match mode {
-        Mode::Native => "XDP natif",
-        Mode::Generic => "XDP générique",
+        State::Confirmed => tr("actif", "active").into(),
+        State::Off(Cause::Requested) => tr("désactivé", "off").into(),
+        State::Off(Cause::NotConfirmed) => {
+            tr("annulé : pas confirmé à temps", "cancelled: not confirmed in time").into()
+        }
+        State::Off(Cause::Restarted) => {
+            tr("désactivé au démarrage du service", "turned off when the service started").into()
+        }
+        State::Off(Cause::Lost) => tr(
+            "retiré par le noyau : la carte a-t-elle disparu ?",
+            "removed by the kernel: is the card gone?",
+        )
+        .into(),
     }
 }
 
 pub fn describe_count(filter: &Filter) -> String {
     let what = match (&filter.rule, filter.blocked) {
-        (_, None) => return "nombre de blocages inconnu".into(),
-        (_, Some(0)) => return "rien de bloqué".into(),
-        (Rule::Program { .. }, Some(1)) => "tentative bloquée",
-        (Rule::Program { .. }, _) => "tentatives bloquées",
-        (Rule::Traffic { .. }, Some(1)) => "paquet bloqué",
-        (Rule::Traffic { .. }, _) => "paquets bloqués",
+        (_, None) => return tr("nombre de blocages inconnu", "unknown number of blocks").into(),
+        (_, Some(0)) => return tr("rien de bloqué", "nothing blocked").into(),
+        (Rule::Program { .. }, Some(1)) => tr("tentative bloquée", "attempt blocked"),
+        (Rule::Program { .. }, _) => tr("tentatives bloquées", "attempts blocked"),
+        (Rule::Traffic { .. }, Some(1)) => tr("paquet bloqué", "packet blocked"),
+        (Rule::Traffic { .. }, _) => tr("paquets bloqués", "packets blocked"),
     };
     format!("{} {what}", filter.blocked.unwrap_or(0))
 }
@@ -259,7 +300,8 @@ pub fn label(rule: &Rule) -> String {
     match rule {
         Rule::Program { path } => escape(path.as_bytes()),
         Rule::Traffic { card, network, protocol, port, .. } => {
-            let mut text = network.map_or_else(|| "toutes adresses".into(), |n| n.to_string());
+            let mut text = network
+                .map_or_else(|| tr("toutes adresses", "all addresses").into(), |n| n.to_string());
             if let Some(protocol) = protocol {
                 text = format!("{text} {}", describe_protocol(*protocol));
             }
@@ -274,22 +316,29 @@ pub fn label(rule: &Rule) -> String {
 /// What the rule blocks, as the end of a sentence.
 pub fn describe_rule(rule: &Rule) -> String {
     let Rule::Traffic { direction, card, network, protocol, port } = rule else {
-        return format!("tout le réseau de {}", label(rule));
+        return tr!("tout le réseau de {}", "all network access of {}", label(rule));
     };
     let mut text = match (direction, network) {
-        (Direction::In, None) => "ce qui arrive".into(),
-        (Direction::In, Some(network)) => format!("ce qui arrive de {network}"),
-        (Direction::Out, None) => "ce qui part".into(),
-        (Direction::Out, Some(network)) => format!("ce qui part vers {network}"),
+        (Direction::In, None) => tr("ce qui arrive", "what arrives").into(),
+        (Direction::In, Some(network)) => {
+            tr!("ce qui arrive de {network}", "what arrives from {network}")
+        }
+        (Direction::Out, None) => tr("ce qui part", "what leaves").into(),
+        (Direction::Out, Some(network)) => {
+            tr!("ce qui part vers {network}", "what leaves to {network}")
+        }
     };
     if let Some(protocol) = protocol {
-        text = format!("{text}, en {}", describe_protocol(*protocol));
+        text = tr!("{text}, en {}", "{text}, over {}", describe_protocol(*protocol));
     }
     if let Some(port) = port {
         // Always the port of destination.
         text = match direction {
-            Direction::In => format!("{text}, sur le port {port} de cette machine"),
-            Direction::Out => format!("{text}, vers le port {port}"),
+            Direction::In => tr!(
+                "{text}, sur le port {port} de cette machine",
+                "{text}, on port {port} of this machine"
+            ),
+            Direction::Out => tr!("{text}, vers le port {port}", "{text}, to port {port}"),
         };
     }
     format!("{text} ({})", escape(card.as_bytes()))

@@ -1,4 +1,4 @@
-//! Page "Trames": each frame of a card, as it passes.
+//! Page tr("Trames", "Frames"): each frame of a card, as it passes.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,12 +14,13 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::theme::{
-    ACCENT, Clicks, DIM, GOOD, RECEIVED, SENT, STRONG, Target, WARNING, keys, list, marker, panel,
-    row, split, title,
+    ACCENT, Clicks, DIM, GOOD, RECEIVED, SENT, STRONG, Target, WARNING, list, marker, panel, row,
+    split, title,
 };
 use crate::capture::{Capture, save_later};
 use crate::decode::{Summary, dump, summary};
 use crate::filter::{self, Filter, GUIDE, MAX_FILTER};
+use crate::lang::{tr, words};
 use crate::names::Names;
 use crate::settings::Settings;
 use crate::text::{end_of, shorten, size};
@@ -76,7 +77,9 @@ impl View {
         let saved = match self.saving.as_ref().map(Receiver::try_recv) {
             None | Some(Err(TryRecvError::Empty)) => return changed,
             Some(Ok(text)) => text,
-            Some(Err(TryRecvError::Disconnected)) => "enregistrement impossible".into(),
+            Some(Err(TryRecvError::Disconnected)) => {
+                tr("enregistrement impossible", "cannot save").into()
+            }
         };
         self.message = Some((Instant::now(), saved));
         self.saving = None;
@@ -149,12 +152,16 @@ impl View {
         let frames: Vec<_> =
             (0..self.count()).filter_map(|i| Some(Arc::clone(self.at(i)?.1))).collect();
         if frames.is_empty() {
-            self.message = Some((Instant::now(), "rien à enregistrer".into()));
+            self.message =
+                Some((Instant::now(), tr("rien à enregistrer", "nothing to save").into()));
         } else if self.saving.is_none() {
             match settings.folder() {
                 Ok(folder) => self.saving = Some(save_later(frames, folder)),
                 Err(reason) => {
-                    let text = format!("▲ rien n'est enregistré, {reason} : touche o");
+                    let text = tr!(
+                        "▲ rien n'est enregistré, {reason} : touche o",
+                        "▲ nothing is saved, {reason}: press o"
+                    );
                     self.message = Some((Instant::now(), text));
                 }
             }
@@ -235,7 +242,7 @@ impl View {
             KeyCode::PageUp => *row = row.saturating_sub(PAGE),
             KeyCode::PageDown => *row = (*row + PAGE).min(GUIDE.len() - 1),
             KeyCode::Enter => {
-                let example = GUIDE[*row].1;
+                let example = words(GUIDE[*row].1);
                 let before = self.typed.take().unwrap_or_else(|| self.filter_text().to_owned());
                 self.typed = Some(filter::add(&before, example));
                 self.guide = None;
@@ -251,23 +258,28 @@ impl View {
 
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         if self.guide.is_some() {
-            return vec![("↑↓", "choisir"), ("Entrée", "ajouter au filtre"), ("Échap", "fermer")];
+            return vec![
+                ("↑↓", tr("choisir", "choose")),
+                (tr("Entrée", "Enter"), tr("ajouter au filtre", "add to the filter")),
+                (tr("Échap", "Esc"), tr("fermer", "close")),
+            ];
         }
         if self.typed.is_some() {
             return vec![
-                ("Entrée", "filtrer"),
-                ("Tab", "compléter"),
-                ("?", "exemples"),
-                ("Échap", "annuler"),
+                (tr("Entrée", "Enter"), tr("filtrer", "filter")),
+                ("Tab", tr("compléter", "complete")),
+                ("?", tr("exemples", "examples")),
+                (tr("Échap", "Esc"), tr("annuler", "cancel")),
             ];
         }
-        let action = if self.is_running() { "arrêter" } else { "capturer" };
+        let action =
+            if self.is_running() { tr("arrêter", "stop") } else { tr("capturer", "capture") };
         vec![
-            ("espace", action),
-            ("/", "filtrer"),
-            ("h", "aide filtres"),
-            ("s", "enregistrer"),
-            ("Fin", "suivre"),
+            (tr("espace", "space"), action),
+            ("/", tr("filtrer", "filter")),
+            ("h", tr("aide filtres", "filter help")),
+            ("s", tr("enregistrer", "save")),
+            (tr("Fin", "End"), tr("suivre", "follow")),
         ]
     }
 
@@ -276,29 +288,44 @@ impl View {
         let mut notes = Vec::new();
         if let Some(typed) = &self.typed {
             notes.push(Line::from(vec![
-                Span::styled("Filtre : ", ACCENT),
+                Span::styled(tr("Filtre : ", "Filter: "), ACCENT),
                 Span::raw(end_of(typed, width.saturating_sub(10))),
                 Span::styled("█", ACCENT),
             ]));
             let (_, found) = filter::completions(typed);
             notes.push(match filter::parse(typed) {
-                Ok(None) => Line::styled("Exemples : dns   ip.addr == 192.168.1.1   :443", DIM),
-                Ok(Some(_)) => Line::styled("✓ Entrée pour filtrer", GOOD),
+                Ok(None) => Line::styled(
+                    tr(
+                        "Exemples : dns   ip.addr == 192.168.1.1   :443",
+                        "Examples: dns   ip.addr == 192.168.1.1   :443",
+                    ),
+                    DIM,
+                ),
+                Ok(Some(_)) => Line::styled(tr("✓ Entrée pour filtrer", "✓ Enter to filter"), GOOD),
                 Err(_) if !found.is_empty() => Line::styled(shorten(&found.join("  "), width), DIM),
                 Err(reason) => Line::styled(shorten(&format!("▲ {reason}"), width), WARNING),
             });
         } else if self.filter.is_some() {
-            let help = "  (Échap pour l'enlever)";
+            let help = tr("  (Échap pour l'enlever)", "  (Esc to remove it)");
             let room = width.saturating_sub(9 + help.chars().count());
-            let text = format!("Filtre : {}{help}", shorten(self.filter_text(), room));
+            let text =
+                tr!("Filtre : {}{help}", "Filter: {}{help}", shorten(self.filter_text(), room));
             notes.push(Line::styled(text, ACCENT));
         }
         if self.capture.missed > 0 {
-            let text = format!("▲ {} trames manquées : trop rapide", self.capture.missed);
+            let text = tr!(
+                "▲ {} trames manquées : trop rapide",
+                "▲ {} frames missed: too fast",
+                self.capture.missed
+            );
             notes.push(Line::styled(text, WARNING));
         }
         if self.capture.first > 0 {
-            let text = format!("▲ Mémoire pleine : {} anciennes oubliées", self.capture.first);
+            let text = tr!(
+                "▲ Mémoire pleine : {} anciennes oubliées",
+                "▲ Memory full: {} old ones forgotten",
+                self.capture.first
+            );
             notes.push(Line::styled(text, WARNING));
         }
         if let Some((_, text)) =
@@ -321,21 +348,24 @@ impl View {
         let selected = self.position();
         let (top, side) = if count > 0 { split(area, area.height, 11) } else { (area, None) };
         let state = if self.capture.is_started() {
-            Span::styled("● en cours", WARNING)
+            Span::styled(tr("● en cours", "● running"), WARNING)
         } else if self.is_running() {
-            Span::styled("démarrage…", DIM)
+            Span::styled(tr("démarrage…", "starting…"), DIM)
         } else {
-            Span::styled("arrêtée", DIM)
+            Span::styled(tr("arrêtée", "stopped"), DIM)
         };
         let plural = if count > 1 { "s" } else { "" };
-        let corner = Line::from(vec![Span::styled(format!("{count} trame{plural}  "), DIM), state]);
+        let corner = Line::from(vec![
+            Span::styled(tr!("{count} trame{plural}  ", "{count} frame{plural}  "), DIM),
+            state,
+        ]);
         let card_shown = if self.is_running() || count > 0 {
             self.capture.card.as_str()
         } else {
             card.unwrap_or_default()
         };
         let name = Line::from(vec![
-            Span::styled("Trames", ACCENT),
+            Span::styled(tr("Trames", "Frames"), ACCENT),
             Span::styled(format!("  {}", shorten(card_shown, 16)), DIM),
         ]);
         let inside = panel(target, top, name, corner);
@@ -355,7 +385,7 @@ impl View {
                 frame_line(frame, origin, i == selected, rows.width.into(), names)
             })
         };
-        list(target, rows, (count, selected, "trame"), line, Target::Row, clicks);
+        list(target, rows, (count, selected, tr("trame", "frame")), line, Target::Row, clicks);
         if let (Some(side), Some((number, frame))) = (side, self.at(selected)) {
             draw_details(target, side, number, frame, names);
         }
@@ -366,15 +396,18 @@ impl View {
         let Some(selected) = self.guide else { return };
         clicks.clear();
         let width = area.width.min(78);
-        let height = u16::try_from(GUIDE.len() + 5).unwrap_or(u16::MAX).min(area.height);
+        let height = u16::try_from(GUIDE.len() + 2).unwrap_or(u16::MAX).min(area.height);
         let place = area.centered(Constraint::Length(width), Constraint::Length(height));
         target.render_widget(Clear, place);
-        let corner = Line::styled("comme dans Wireshark", DIM);
-        let inside = panel(target, place, title("Filtres des trames"), corner);
-        let [rows, below] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).areas(inside);
+        let rows = panel(
+            target,
+            place,
+            title(tr("Filtres des trames", "Filters of frames")),
+            Line::default(),
+        );
         let line = |i: usize| {
             let (group, text, about) = GUIDE[i];
+            let [group, text, about] = [group, text, about].map(words);
             let left = vec![
                 marker(i == selected),
                 Span::styled(format!("{group:<10}"), ACCENT),
@@ -383,16 +416,14 @@ impl View {
             ];
             row(left, Vec::new(), rows.width.into(), i == selected)
         };
-        list(target, rows, (GUIDE.len(), selected, "exemple"), line, Target::Row, clicks);
-        let notes = vec![
-            Line::default(),
-            Line::styled("Entrée ajoute l'exemple au filtre, avec and : changez-le ensuite.", DIM),
-            Line::styled(
-                "Sur plusieurs filtres : and = tous, or = au moins un, not = l'inverse.",
-                DIM,
-            ),
-        ];
-        target.render_widget(Paragraph::new(notes), below);
+        list(
+            target,
+            rows,
+            (GUIDE.len(), selected, tr("exemple", "example")),
+            line,
+            Target::Row,
+            clicks,
+        );
     }
 
     fn nothing(&self, card: Option<&str>) -> Vec<Line<'static>> {
@@ -400,25 +431,22 @@ impl View {
             return vec![Line::styled(format!("▲ {failure}."), WARNING)];
         }
         if self.is_running() || self.filter.is_some() {
-            return vec![Line::styled("Aucune trame pour l'instant.", DIM)];
+            return vec![Line::styled(tr("Aucune trame pour l'instant.", "No frame yet."), DIM)];
         }
         let Some(card) = card else {
-            return vec![Line::styled("Aucune carte réseau.", DIM)];
+            return vec![Line::styled(tr("Aucune carte réseau.", "No network card."), DIM)];
         };
-        vec![
-            Line::from(format!("Montre chaque trame de {card}, la carte choisie dans Accueil.")),
-            Line::default(),
-            keys(&[("espace", "commencer")]),
-            Line::default(),
-            Line::styled("Rien n'est écrit sur le disque sans la touche s.", DIM),
-        ]
+        vec![Line::from(tr!(
+            "Montre chaque trame de {card}, la carte choisie dans Accueil.",
+            "Shows each frame of {card}, the card chosen in Home."
+        ))]
     }
 }
 
 /// Seconds since the first frame: "12,345".
 fn moment(frame: &Captured, origin: u64) -> String {
     let milliseconds = frame.time.saturating_sub(origin) / 1_000_000;
-    format!("{},{:03}", milliseconds / 1000, milliseconds % 1000)
+    tr!("{},{:03}", "{}.{:03}", milliseconds / 1000, milliseconds % 1000)
 }
 
 /// The name of the sender (0) or of the receiver (1), with its port.
@@ -468,8 +496,8 @@ fn frame_line(
 
 fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured, names: &Names) {
     let told = summary(frame);
-    let corner = Line::styled(format!("n° {}", number + 1), DIM);
-    let inside = panel(target, area, title("Contenu"), corner);
+    let corner = Line::styled(tr!("n° {}", "no. {}", number + 1), DIM);
+    let inside = panel(target, area, title(tr("Contenu", "Content")), corner);
     let width = usize::from(inside.width);
     let fact = |name: &str, text: &str| {
         Line::from(vec![
@@ -479,15 +507,15 @@ fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured, n
     };
     let captured = frame.bytes.len();
     let bytes = if captured < usize::try_from(frame.length).unwrap_or(0) {
-        format!("{} octets, dont {captured} gardés", frame.length)
+        tr!("{} octets, dont {captured} gardés", "{} bytes, {captured} kept", frame.length)
     } else {
-        format!("{captured} octets")
+        tr!("{captured} octets", "{captured} bytes")
     };
     let mut lines = vec![
-        fact("De", &told.from),
-        fact("Vers", &told.to),
+        fact(tr("De", "From"), &told.from),
+        fact(tr("Vers", "To"), &told.to),
         fact(told.protocol, &told.info),
-        fact("Taille", &bytes),
+        fact(tr("Taille", "Size"), &bytes),
     ];
     // All of them: several sites can share an address.
     let ends = told.facts.addresses.iter().flatten();
@@ -507,7 +535,11 @@ fn draw_details(target: &mut Frame, area: Rect, number: u64, frame: &Captured, n
             .map(|line| Line::styled(shorten(&line, width), Style::new())),
     );
     if whole > shown {
-        let text = format!("… {} octets de plus dans le fichier", captured - shown * size);
+        let text = tr!(
+            "… {} octets de plus dans le fichier",
+            "… {} more bytes in the file",
+            captured - shown * size
+        );
         lines.push(Line::styled(text, DIM));
     }
     target.render_widget(Paragraph::new(lines), inside);

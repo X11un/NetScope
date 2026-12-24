@@ -13,48 +13,42 @@ use ratatui::widgets::Clear;
 use super::theme::{
     Clicks, DIM, GOOD, SELECTED, STRONG, Target, WARNING, marker, text_panel, wrapped_height,
 };
+use crate::lang::{self, Language, Words, tr, words};
 use crate::settings::{Settings, Theme};
 use crate::text::end_of;
 
-const CHOICES: [(Choice, &str, &[&str]); 4] = [
+/// Each option, its name, and what turning it on means.
+const CHOICES: [(Choice, Words, Words); 4] = [
     (
         Choice::History,
-        "Historique des programmes",
-        &[
-            "Qui a utilisé le réseau, sur 30 jours : ni adresse, ni contenu.",
-            "Éteint : tout est effacé.",
-        ],
+        ("Historique des programmes", "History of programs"),
+        ("30 jours, sans adresse ni contenu", "30 days, no address nor content"),
     ),
     (
         Choice::Capture,
-        "Trames",
-        &[
-            "Une page de plus : voir chaque trame, enregistrer pour Wireshark.",
-            "Montre ce qui n'est pas chiffré, de tous les utilisateurs.",
-        ],
+        ("Trames", "Frames"),
+        ("montre chaque trame, contenu compris", "shows each frame, with its content"),
     ),
     (
         Choice::Names,
-        "Noms des sites",
-        &[
-            "À côté des adresses. Lus dans ce qui passe, sans rien demander.",
-            "Gardés en mémoire seulement, jamais sur le disque.",
-        ],
+        ("Noms des sites", "Names of sites"),
+        ("gardés en mémoire seulement", "kept in memory only"),
     ),
     (
         Choice::PublicAddress,
-        "IP publique",
-        &["Dans la page Réseau. Demandée à Cloudflare chaque minute."],
+        ("IP publique", "Public IP"),
+        ("demandée à Cloudflare chaque minute", "asked to Cloudflare every minute"),
     ),
 ];
-const THEMES: [(Theme, &str); 4] = [
-    (Theme::Night, "nuit"),
-    (Theme::Light, "clair, pour un fond blanc"),
-    (Theme::Forest, "forêt"),
-    (Theme::Plain, "sobre, presque sans couleur"),
+const THEMES: [(Theme, Words); 4] = [
+    (Theme::Night, ("nuit", "night")),
+    (Theme::Light, ("clair, pour un fond blanc", "light, for a white background")),
+    (Theme::Forest, ("forêt", "forest")),
+    (Theme::Plain, ("sobre, presque sans couleur", "plain, nearly without colour")),
 ];
 /// Rows after those of the service.
-const THEME: usize = CHOICES.len();
+const LANGUAGE: usize = CHOICES.len();
+const THEME: usize = LANGUAGE + 1;
 const FOLDER: usize = THEME + 1;
 const ROWS: usize = FOLDER + 1;
 const MAX_FOLDER: usize = 200;
@@ -84,6 +78,11 @@ impl View {
         match key {
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(ROWS - 1),
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right
+                if self.selected == LANGUAGE =>
+            {
+                self.change_language();
+            }
             KeyCode::Left if self.selected == THEME => self.change_theme(THEMES.len() - 1),
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right if self.selected == THEME => {
                 self.change_theme(1);
@@ -102,6 +101,15 @@ impl View {
     pub fn pick(&mut self, wanted: usize) {
         self.selected = wanted.min(ROWS - 1);
         self.typed = None;
+    }
+
+    fn change_language(&mut self) {
+        self.settings.language = match self.settings.language {
+            Language::French => Language::English,
+            Language::English => Language::French,
+        };
+        lang::set(self.settings.language);
+        self.keep();
     }
 
     fn change_theme(&mut self, by: usize) {
@@ -133,7 +141,11 @@ impl View {
 
     fn keep(&mut self) {
         // The change is on the screen anyway, until the end.
-        self.error = self.settings.write().err().map(|error| format!("non enregistré : {error}"));
+        self.error = self
+            .settings
+            .write()
+            .err()
+            .map(|error| tr!("non enregistré : {error}", "not saved: {error}"));
     }
 
     fn is_confirming(&self) -> bool {
@@ -164,23 +176,29 @@ impl View {
             let on = options.is_some_and(|options| options.has(*choice));
             let state = if on { Span::styled("● ", GOOD) } else { Span::styled("○ ", DIM) };
             let selected = i == self.selected;
-            let line = Line::from(vec![marker(selected), state, Span::styled(*name, STRONG)]);
+            let line = Line::from(vec![
+                marker(selected),
+                state,
+                Span::styled(format!("{:<27}", words(*name)), STRONG),
+                Span::styled(words(*about), DIM),
+            ]);
             rows.push(text.len());
             text.push(if selected { line.style(SELECTED) } else { line });
-            text.extend(about.iter().map(|line| Line::styled(format!("    {line}"), DIM)));
         }
         text.push(Line::default());
         let theme = THEMES.iter().find(|(theme, _)| *theme == self.settings.theme);
         let folder = match (&self.typed, self.settings.folder.as_str()) {
             (Some(typed), _) => format!("{}█", end_of(typed, 40)),
-            (None, "") => "dossier personnel".into(),
+            (None, "") => tr("dossier personnel", "home folder").into(),
             (None, folder) => end_of(folder, 40),
         };
         let values = [
-            ("Thème", format!("‹ {} ›", theme.map_or("", |(_, name)| name))),
-            ("Dossier des trames", folder),
+            // In both languages, for who does not read the current one.
+            ("Langue / Language", format!("‹ {} ›", tr("français", "English"))),
+            (tr("Thème", "Theme"), format!("‹ {} ›", theme.map_or("", |(_, name)| words(*name)))),
+            (tr("Dossier des trames", "Frames folder"), folder),
         ];
-        for (i, (name, value)) in (THEME..).zip(values) {
+        for (i, (name, value)) in (LANGUAGE..).zip(values) {
             let selected = i == self.selected;
             let line = Line::from(vec![
                 marker(selected),
@@ -195,16 +213,40 @@ impl View {
             _ if self.error.is_some() => {
                 Line::styled(format!("▲ {}", self.error.clone().unwrap_or_default()), WARNING)
             }
-            _ if self.typed.is_some() => {
-                Line::styled("Entrée : garder    Échap : annuler    vide : dossier personnel", DIM)
+            _ if self.typed.is_some() => Line::styled(
+                tr(
+                    "Entrée : garder    Échap : annuler    vide : dossier personnel",
+                    "Enter: keep    Esc: cancel    empty: home folder",
+                ),
+                DIM,
+            ),
+            _ if matches!(self.selected, LANGUAGE | THEME) => {
+                Line::styled(tr("←→ : changer    o : fermer", "←→: change    o: close"), DIM)
             }
-            _ if self.selected == THEME => Line::styled("←→ : changer    o : fermer", DIM),
-            _ if self.selected == FOLDER => Line::styled("Entrée : changer    o : fermer", DIM),
-            None => Line::styled("▲ Les options demandent le service netscoped.", WARNING),
-            Some(_) if self.is_confirming() => {
-                Line::styled("▲ Encore espace pour éteindre et tout effacer.", WARNING)
+            _ if self.selected == FOLDER => {
+                Line::styled(tr("Entrée : changer    o : fermer", "Enter: change    o: close"), DIM)
             }
-            Some(_) => Line::styled("espace : allumer ou éteindre    o : fermer", DIM),
+            None => Line::styled(
+                tr(
+                    "▲ Les options demandent le service netscoped.",
+                    "▲ The options need the netscoped service.",
+                ),
+                WARNING,
+            ),
+            Some(_) if self.is_confirming() => Line::styled(
+                tr(
+                    "▲ Encore espace pour éteindre et tout effacer.",
+                    "▲ Space again to turn off and erase everything.",
+                ),
+                WARNING,
+            ),
+            Some(_) => Line::styled(
+                tr(
+                    "espace : allumer ou éteindre    o : fermer",
+                    "space: turn on or off    o: close",
+                ),
+                DIM,
+            ),
         });
         let width = area.width.min(74);
         let height = wrapped_height(&text, width).min(area.height);
@@ -217,7 +259,7 @@ impl View {
             }
         }
         target.render_widget(Clear, place);
-        text_panel(target, place, "Paramètres", text);
+        text_panel(target, place, tr("Paramètres", "Settings"), text);
     }
 }
 
@@ -242,6 +284,18 @@ mod tests {
         view.handle(KeyCode::Down, Some(options));
         assert_eq!(view.handle(space, Some(options)), set(Choice::Capture, true));
         assert_eq!(view.handle(space, None), None);
+    }
+
+    #[test]
+    fn the_language_changes_at_once() {
+        let mut view = View { selected: LANGUAGE, ..View::default() };
+        // As change_language(), without writing in the home directory.
+        assert_eq!(tr("oui", "yes"), "oui");
+        view.settings.language = Language::English;
+        lang::set(view.settings.language);
+        assert_eq!((tr("oui", "yes"), tr!("{}", "{}!", 1)), ("yes", "1!".into()));
+        assert_eq!(crate::text::size(88_340.0), "88.3 kB");
+        lang::set(Language::French);
     }
 
     #[test]

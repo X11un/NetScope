@@ -1,4 +1,4 @@
-//! Page "Filtres": the list of the filters, the selected one, and the form.
+//! Page tr("Filtres", "Filters"): the list of the filters, the selected one, and the form.
 
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,8 @@ use super::theme::{
     ACCENT, Clicks, DIM, GOOD, RECEIVED, SENT, STRONG, Target, WARNING, keys, list, marker, panel,
     row, split, text_panel, title, wrapped_height,
 };
-use crate::service::{Failure, describe, describe_count, describe_mode, describe_rule, label};
+use crate::lang::tr;
+use crate::service::{Failure, describe, describe_count, describe_rule, label};
 use crate::text::shorten;
 
 const REFUSAL_TIME: Duration = Duration::from_secs(5);
@@ -151,16 +152,16 @@ impl Filters {
     pub fn keys(&self) -> Vec<(&'static str, &'static str)> {
         if self.form.is_some() {
             return vec![
-                ("↑↓", "champ"),
-                ("←→", "choix"),
-                ("Entrée", "essayer 15 s"),
-                ("Échap", "annuler"),
+                ("↑↓", tr("champ", "field")),
+                ("←→", tr("choix", "choice")),
+                (tr("Entrée", "Enter"), tr("essayer 15 s", "try for 15 s")),
+                (tr("Échap", "Esc"), tr("annuler", "cancel")),
             ];
         }
-        let mut keys = vec![("n", "nouveau"), ("b", "programme")];
+        let mut keys = vec![("n", tr("nouveau", "new")), ("b", tr("programme", "program"))];
         if !self.list().is_empty() {
-            keys.insert(0, ("↑↓", "filtre"));
-            keys.push(("x", "tout désactiver"));
+            keys.insert(0, ("↑↓", tr("filtre", "filter")));
+            keys.push(("x", tr("tout désactiver", "turn all off")));
         }
         keys
     }
@@ -168,21 +169,27 @@ impl Filters {
     pub fn draw(&self, target: &mut Frame, area: Rect, clicks: &mut Clicks) {
         let filters = self.list();
         let mut message = match &self.last {
-            None => vec![Line::styled("Lecture…", DIM)],
+            None => vec![Line::styled(tr("Lecture…", "Reading…"), DIM)],
             Some(Err(failure)) => vec![
                 Line::styled(format!("▲ {failure}."), WARNING),
-                Line::styled("Pour l'installer, depuis le projet : sudo scripts/install.sh", DIM),
+                Line::styled(
+                    tr(
+                        "Pour l'installer, depuis le projet : sudo scripts/install.sh",
+                        "To install it, from the project: sudo scripts/install.sh",
+                    ),
+                    DIM,
+                ),
             ],
-            Some(Ok(_)) if filters.is_empty() => vec![
-                Line::from("Aucun filtre : tout passe."),
-                Line::default(),
-                keys(&[("n", "bloquer une adresse, un port ou un protocole")]),
-                keys(&[("b", "choisir un programme à bloquer")]),
-            ],
+            Some(Ok(_)) if filters.is_empty() => {
+                vec![Line::from(tr("Aucun filtre : tout passe.", "No filter: everything passes."))]
+            }
             Some(Ok(_)) => vec![],
         };
         if matches!(&self.last, Some(Ok(status)) if status.unsaved) {
-            let text = "▲ Liste non enregistrée : perdue à l'arrêt du service.";
+            let text = tr(
+                "▲ Liste non enregistrée : perdue à l'arrêt du service.",
+                "▲ List not saved: lost when the service stops.",
+            );
             message.push(Line::styled(text, WARNING));
         }
         if let Some((since, failure)) = &self.refusal
@@ -198,15 +205,25 @@ impl Filters {
             let needed = wrapped_height(&details, area.width);
             let (top, side) = split(area, wanted, needed);
             let active = filters.iter().filter(|filter| is_on(filter)).count();
-            let corner = Line::styled(format!("{active} sur {} actifs", filters.len()), DIM);
-            let inside = panel(target, top, title("Filtres"), corner);
+            let corner = Line::styled(
+                tr!("{active} sur {} actifs", "{active} of {} active", filters.len()),
+                DIM,
+            );
+            let inside = panel(target, top, title(tr("Filtres", "Filters")), corner);
             let line = |i: usize| list_line(&filters[i], i == selected, inside.width.into());
-            list(target, inside, (filters.len(), selected, "filtre"), line, Target::Row, clicks);
+            list(
+                target,
+                inside,
+                (filters.len(), selected, tr("filtre", "filter")),
+                line,
+                Target::Row,
+                clicks,
+            );
             if let Some(side) = side {
-                text_panel(target, side, "Détail", details);
+                text_panel(target, side, tr("Détail", "Details"), details);
             }
         } else {
-            text_panel(target, area, "Filtres", message);
+            text_panel(target, area, tr("Filtres", "Filters"), message);
         }
         if let Some(form) = &self.form {
             // Over the list, whose rows can no longer be clicked.
@@ -216,7 +233,7 @@ impl Filters {
             let height = wrapped_height(&text, width).min(area.height);
             let place = area.centered(Constraint::Length(width), Constraint::Length(height));
             target.render_widget(Clear, place);
-            text_panel(target, place, "Nouveau filtre", text);
+            text_panel(target, place, tr("Nouveau filtre", "New filter"), text);
         }
     }
 
@@ -224,7 +241,7 @@ impl Filters {
     pub fn summary(&self) -> Span<'static> {
         let filters = match &self.last {
             None => return Span::raw(""),
-            Some(Err(_)) => return Span::styled("○ sans service", DIM),
+            Some(Err(_)) => return Span::styled(tr("○ sans service", "○ no service"), DIM),
             Some(Ok(status)) => &status.filters,
         };
         let trial = filters.iter().filter_map(|filter| match filter.state {
@@ -232,12 +249,12 @@ impl Filters {
             _ => None,
         });
         if let Some(seconds) = trial.min() {
-            return Span::styled(format!("▲ essai {seconds} s"), WARNING);
+            return Span::styled(tr!("▲ essai {seconds} s", "▲ trial {seconds} s"), WARNING);
         }
         match filters.iter().filter(|filter| is_on(filter)).count() {
-            0 => Span::styled("○ aucun filtre", DIM),
-            1 => Span::styled("● 1 filtre", GOOD),
-            count => Span::styled(format!("● {count} filtres"), GOOD),
+            0 => Span::styled(tr("○ aucun filtre", "○ no filter"), DIM),
+            1 => Span::styled(tr("● 1 filtre", "● 1 filter"), GOOD),
+            count => Span::styled(tr!("● {count} filtres", "● {count} filters"), GOOD),
         }
     }
 }
@@ -258,15 +275,15 @@ fn list_line(filter: &Filter, selected: bool, width: usize) -> Line<'static> {
     let style = state_style(filter.state);
     let state = match filter.state {
         State::Trial { milliseconds_left } => {
-            format!("essai {:>2} s", milliseconds_left.div_ceil(1000))
+            tr!("essai {:>2} s", "trial {:>2} s", milliseconds_left.div_ceil(1000))
         }
-        State::Confirmed => "actif".into(),
-        State::Off(_) => "désactivé".into(),
+        State::Confirmed => tr("actif", "active").into(),
+        State::Off(_) => tr("désactivé", "off").into(),
     };
     let blocked = match filter.blocked {
         _ if !is_on(filter) => String::new(),
-        Some(count) => format!("{count} bloqués"),
-        None => "? bloqués".into(),
+        Some(count) => tr!("{count} bloqués", "{count} blocked"),
+        None => tr("? bloqués", "? blocked").into(),
     };
     let right = Span::styled(format!("  {blocked:>14}  {state:>9}"), style);
     let (arrow, arrow_style) = match &filter.rule {
@@ -287,8 +304,10 @@ fn list_line(filter: &Filter, selected: bool, width: usize) -> Line<'static> {
 
 fn describe_filter(filter: &Filter) -> Vec<Line<'static>> {
     let style = state_style(filter.state);
-    let mut lines =
-        vec![Line::from(vec![Span::raw("Bloquer "), Span::raw(describe_rule(&filter.rule))])];
+    let mut lines = vec![Line::from(vec![
+        Span::raw(tr("Bloquer ", "Block ")),
+        Span::raw(describe_rule(&filter.rule)),
+    ])];
     let mut state = vec![Span::styled(describe(filter.state), style)];
     if let State::Trial { milliseconds_left } = filter.state {
         // One mark for each second: full ones are left.
@@ -299,20 +318,25 @@ fn describe_filter(filter: &Filter) -> Vec<Line<'static>> {
         state.push(Span::styled(empty, DIM));
     }
     lines.push(Line::from(state));
-    let mut facts = describe_count(filter);
-    if let Some(mode) = filter.mode {
-        facts = format!("{facts}, {}", describe_mode(mode));
-    }
-    lines.push(Line::styled(facts, DIM));
+    lines.push(Line::styled(describe_count(filter), DIM));
     if let Rule::Program { .. } = filter.rule {
-        lines.push(Line::styled("Vaut pour ce fichier : pas pour une copie placée ailleurs.", DIM));
+        lines.push(Line::styled(
+            tr(
+                "Vaut pour ce fichier : pas pour une copie placée ailleurs.",
+                "For this file: not for a copy placed elsewhere.",
+            ),
+            DIM,
+        ));
     }
     let mut actions = match filter.state {
-        State::Trial { .. } => vec![("Entrée", "garder"), ("espace", "désactiver")],
-        State::Confirmed => vec![("espace", "désactiver")],
-        State::Off(_) => vec![("espace", "activer")],
+        State::Trial { .. } => vec![
+            (tr("Entrée", "Enter"), tr("garder", "keep")),
+            (tr("espace", "space"), tr("désactiver", "turn off")),
+        ],
+        State::Confirmed => vec![(tr("espace", "space"), tr("désactiver", "turn off"))],
+        State::Off(_) => vec![(tr("espace", "space"), tr("activer", "turn on"))],
     };
-    actions.push(("Suppr", "supprimer"));
+    actions.push((tr("Suppr", "Del"), tr("supprimer", "delete")));
     lines.push(Line::default());
     // One on each line: a key is never cut from what it does.
     lines.extend(actions.iter().map(|action| keys(&[*action])));

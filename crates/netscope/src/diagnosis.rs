@@ -4,16 +4,15 @@ use std::net::IpAddr;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::lang::{decimal, tr};
 use crate::link::{self, State};
 use crate::netlink::Error;
 use crate::probe::{self, Dns};
 use crate::route;
 
-/// Two operators, so that a failure of one is not taken for ours.
+/// Cloudflare and Quad9, as the page tells. Two operators, so that a failure of one is not taken for ours.
 pub const TARGETS_V4: [&str; 2] = ["1.1.1.1", "9.9.9.9"];
 pub const TARGETS_V6: [&str; 2] = ["2606:4700:4700::1111", "2620:fe::fe"];
-/// Told on the page.
-pub const CONTACTED: &str = "Cloudflare (1.1.1.1) et Quad9 (9.9.9.9)";
 const HTTPS: u16 = 443;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +73,7 @@ fn check_way(targets: [&str; 2], links: &[link::Link]) -> Result<Option<Way>, Er
     let Some(first) = targets[0] else { return Ok(None) };
     let Some((index, gateway)) = route::towards(first)? else { return Ok(None) };
     let card = links.iter().find(|link| link.index == index).map_or_else(
-        || Card { name: format!("carte {index}"), state: State::Connected },
+        || Card { name: tr!("carte {index}", "card {index}"), state: State::Connected },
         |link| Card { name: link.name.clone(), state: link.state },
     );
     Ok(thread::scope(|scope| {
@@ -124,13 +123,15 @@ pub fn run() -> Result<Report, String> {
         let v6 = scope.spawn(|| check_way(TARGETS_V6, &links));
         let dns = scope.spawn(check_dns);
         let way = |result: thread::Result<Result<Option<Way>, Error>>| {
-            result.map_err(|_| "essai interrompu".to_owned())?.map_err(|error| error.to_string())
+            result
+                .map_err(|_| tr("essai interrompu", "test interrupted").to_owned())?
+                .map_err(|error| error.to_string())
         };
         Ok(Report {
             cards,
             v4: way(v4.join())?,
             v6: way(v6.join())?,
-            dns: dns.join().map_err(|_| "essai interrompu".to_owned())?,
+            dns: dns.join().map_err(|_| tr("essai interrompu", "test interrupted").to_owned())?,
         })
     })
 }
@@ -167,10 +168,10 @@ pub struct Row {
 fn milliseconds(time: Duration) -> String {
     let value = time.as_secs_f64() * 1000.0;
     if value < 0.05 {
-        return "moins de 0,1 ms".into();
+        return tr("moins de 0,1 ms", "less than 0.1 ms").into();
     }
     let decimals = usize::from(value < 9.95);
-    format!("{value:.decimals$} ms").replace('.', ",")
+    decimal(format!("{value:.decimals$} ms"))
 }
 
 fn row(link: &'static str, subject: &str, (mark, state): (Mark, String)) -> Row {
@@ -179,29 +180,45 @@ fn row(link: &'static str, subject: &str, (mark, state): (Mark, String)) -> Row 
 
 fn describe_card(card: &Card) -> (Mark, String) {
     let (mark, state) = match card.state {
-        State::Connected => (Mark::Good, "connectée"),
-        State::NoSignal => (Mark::Failure, "sans signal"),
-        State::Disabled => (Mark::Failure, "désactivée"),
+        State::Connected => (Mark::Good, tr("connectée", "connected")),
+        State::NoSignal => (Mark::Failure, tr("sans signal", "no signal")),
+        State::Disabled => (Mark::Failure, tr("désactivée", "off")),
     };
     (mark, state.into())
 }
 
 fn describe_gateway(gateway: Gateway, internet: bool) -> (Mark, String) {
     match gateway {
-        Gateway::Answers(time) => (Mark::Good, format!("répond en {}", milliseconds(time))),
-        Gateway::Present => (Mark::Good, "présente, ignore les pings".into()),
+        Gateway::Answers(time) => {
+            (Mark::Good, tr!("répond en {}", "answers in {}", milliseconds(time)))
+        }
+        Gateway::Present => {
+            (Mark::Good, tr("présente, ignore les pings", "present, ignores pings").into())
+        }
         // The Internet answers through it: it works.
-        Gateway::Absent | Gateway::Silent if internet => (Mark::Good, "ignore les pings".into()),
-        Gateway::Absent => (Mark::Failure, "absente du réseau local".into()),
-        Gateway::Silent => (Mark::Doubt, "ne répond pas".into()),
+        Gateway::Absent | Gateway::Silent if internet => {
+            (Mark::Good, tr("ignore les pings", "ignores pings").into())
+        }
+        Gateway::Absent => {
+            (Mark::Failure, tr("absente du réseau local", "not on the local network").into())
+        }
+        Gateway::Silent => (Mark::Doubt, tr("ne répond pas", "does not answer").into()),
     }
 }
 
 fn describe_dns(dns: Dns) -> (Mark, String) {
     match dns {
-        Dns::Answers(time) => (Mark::Good, format!("répond en {}", milliseconds(time))),
-        Dns::Fails(code) => (Mark::Failure, format!("répond, mais ne trouve rien (code {code})")),
-        Dns::Silent => (Mark::Failure, "ne répond pas".into()),
+        Dns::Answers(time) => {
+            (Mark::Good, tr!("répond en {}", "answers in {}", milliseconds(time)))
+        }
+        Dns::Fails(code) => (
+            Mark::Failure,
+            tr!(
+                "répond, mais ne trouve rien (code {code})",
+                "answers, but finds nothing (code {code})"
+            ),
+        ),
+        Dns::Silent => (Mark::Failure, tr("ne répond pas", "does not answer").into()),
     }
 }
 
@@ -214,8 +231,15 @@ fn find_failure(report: &Report) -> (Mark, String, Vec<&'static str>) {
     if internet {
         if !dns {
             return failure(
-                "Panne : le DNS. Internet répond, mais pas la recherche des noms.".into(),
-                vec!["Les sites semblent en panne. Essayez un autre serveur DNS."],
+                tr(
+                    "Panne : le DNS. Internet répond, mais pas la recherche des noms.",
+                    "Failure: the DNS. The Internet answers, but names are not found.",
+                )
+                .into(),
+                vec![tr(
+                    "Les sites semblent en panne. Essayez un autre serveur DNS.",
+                    "Sites seem to be down. Try another DNS server.",
+                )],
             );
         }
         let broken = |way: &Option<Way>| way.as_ref().is_some_and(|way| way.internet.is_none());
@@ -223,12 +247,22 @@ fn find_failure(report: &Report) -> (Mark, String, Vec<&'static str>) {
             if broken(way) {
                 return (
                     Mark::Doubt,
-                    format!("La connexion marche, mais pas en {name}."),
-                    vec!["Certains sites peuvent être lents ou inaccessibles."],
+                    tr!(
+                        "La connexion marche, mais pas en {name}.",
+                        "The connection works, but not over {name}."
+                    ),
+                    vec![tr(
+                        "Certains sites peuvent être lents ou inaccessibles.",
+                        "Some sites may be slow or out of reach.",
+                    )],
                 );
             }
         }
-        return (Mark::Good, "Votre connexion marche.".into(), vec![]);
+        return (
+            Mark::Good,
+            tr("Votre connexion marche.", "Your connection works.").into(),
+            vec![],
+        );
     }
 
     // The card of the way, or any card if there is no way.
@@ -239,40 +273,75 @@ fn find_failure(report: &Report) -> (Mark, String, Vec<&'static str>) {
     if !used.iter().any(|card| card.state == State::Connected) {
         let disabled = used.iter().all(|card| card.state == State::Disabled);
         return failure(
-            "Panne : la carte réseau. Aucune n'est connectée.".into(),
+            tr(
+                "Panne : la carte réseau. Aucune n'est connectée.",
+                "Failure: the network card. None is connected.",
+            )
+            .into(),
             vec![if disabled {
-                "Activez la carte, ou le Wi-Fi."
+                tr("Activez la carte, ou le Wi-Fi.", "Turn on the card, or Wi-Fi.")
             } else {
-                "Vérifiez le câble, ou connectez-vous au Wi-Fi."
+                tr(
+                    "Vérifiez le câble, ou connectez-vous au Wi-Fi.",
+                    "Check the cable, or connect to Wi-Fi.",
+                )
             }],
         );
     }
     if ways().next().is_none() {
         return failure(
-            "Panne : aucune route vers Internet.".into(),
-            vec!["La box n'a peut-être pas donné d'adresse (DHCP) : reconnectez la carte."],
+            tr("Panne : aucune route vers Internet.", "Failure: no route to the Internet.").into(),
+            vec![tr(
+                "La box n'a peut-être pas donné d'adresse (DHCP) : reconnectez la carte.",
+                "The router may not have given an address (DHCP): reconnect the card.",
+            )],
         );
     }
     let blocked = if dns {
-        vec!["Le DNS répond pourtant : ce réseau bloque peut-être ces essais."]
+        vec![tr(
+            "Le DNS répond pourtant : ce réseau bloque peut-être ces essais.",
+            "Yet the DNS answers: this network may block these tests.",
+        )]
     } else {
         vec![]
     };
     let gateways = || ways().filter_map(|way| way.gateway.map(|(_, gateway)| gateway));
     if gateways().any(|gateway| matches!(gateway, Gateway::Answers(_) | Gateway::Present)) {
-        let mut advice =
-            vec!["La box est joignable, pas ce qu'il y a derrière : box ou opérateur."];
+        let mut advice = vec![tr(
+            "La box est joignable, pas ce qu'il y a derrière : box ou opérateur.",
+            "The router answers, not what is behind it: router or provider.",
+        )];
         advice.extend(blocked);
-        return failure("Panne : Internet, après la passerelle.".into(), advice);
+        return failure(
+            tr(
+                "Panne : Internet, après la passerelle.",
+                "Failure: the Internet, after the gateway.",
+            )
+            .into(),
+            advice,
+        );
     }
     if gateways().any(|gateway| gateway == Gateway::Absent) {
-        let mut advice = vec!["Vérifiez que la box est allumée, et le câble jusqu'à elle."];
+        let mut advice = vec![tr(
+            "Vérifiez que la box est allumée, et le câble jusqu'à elle.",
+            "Check that the router is on, and the cable to it.",
+        )];
         advice.extend(blocked);
-        return failure("Panne : la passerelle ne répond pas.".into(), advice);
+        return failure(
+            tr("Panne : la passerelle ne répond pas.", "Failure: the gateway does not answer.")
+                .into(),
+            advice,
+        );
     }
-    let mut advice = vec!["Impossible de dire si c'est la passerelle ou ce qu'il y a derrière."];
+    let mut advice = vec![tr(
+        "Impossible de dire si c'est la passerelle ou ce qu'il y a derrière.",
+        "It may be the gateway or what is behind it: no way to tell.",
+    )];
     advice.extend(blocked);
-    failure("Panne : Internet ne répond pas.".into(), advice)
+    failure(
+        tr("Panne : Internet ne répond pas.", "Failure: the Internet does not answer.").into(),
+        advice,
+    )
 }
 
 pub fn explain(report: &Report) -> Explanation {
@@ -292,28 +361,40 @@ pub fn explain(report: &Report) -> Explanation {
         cards = report.cards.iter().take(4).collect();
     }
     if cards.is_empty() {
-        rows.push(row("Carte", "aucune", (Mark::Failure, String::new())));
+        rows.push(row(tr("Carte", "Card"), tr("aucune", "none"), (Mark::Failure, String::new())));
     }
-    rows.extend(cards.into_iter().map(|card| row("Carte", &card.name, describe_card(card))));
+    rows.extend(
+        cards.into_iter().map(|card| row(tr("Carte", "Card"), &card.name, describe_card(card))),
+    );
 
     for (_, way) in &ways {
         let Some(way) = way else { continue };
         rows.push(match way.gateway {
             Some((address, gateway)) => {
                 let state = describe_gateway(gateway, way.internet.is_some());
-                row("Passerelle", &address.to_string(), state)
+                row(tr("Passerelle", "Gateway"), &address.to_string(), state)
             }
-            None => row("Passerelle", "inutile", (Mark::Unknown, format!("sur {}", way.card.name))),
+            None => row(
+                tr("Passerelle", "Gateway"),
+                tr("inutile", "not needed"),
+                (Mark::Unknown, tr!("sur {}", "on {}", way.card.name)),
+            ),
         });
     }
     if report.v4.is_none() && report.v6.is_none() {
-        rows.push(row("Passerelle", "aucune", (Mark::Failure, String::new())));
+        rows.push(row(
+            tr("Passerelle", "Gateway"),
+            tr("aucune", "none"),
+            (Mark::Failure, String::new()),
+        ));
     }
 
     for (name, way) in &ways {
         let state = match way.as_ref().map(|way| way.internet) {
-            Some(Some(time)) => (Mark::Good, format!("répond en {}", milliseconds(time))),
-            Some(None) => (Mark::Failure, "ne répond pas".into()),
+            Some(Some(time)) => {
+                (Mark::Good, tr!("répond en {}", "answers in {}", milliseconds(time)))
+            }
+            Some(None) => (Mark::Failure, tr("ne répond pas", "does not answer").into()),
             None => (Mark::Unknown, "absent".into()),
         };
         rows.push(row("Internet", name, state));

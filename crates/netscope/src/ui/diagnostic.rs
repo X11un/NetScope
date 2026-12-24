@@ -1,4 +1,4 @@
-//! Page "Diagnostic".
+//! Page tr("Diagnostic", "Diagnosis").
 
 use std::time::Duration;
 
@@ -8,7 +8,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 
 use super::theme::{BAD, DIM, GOOD, STRONG, WARNING, panel, text_panel, title};
-use crate::diagnosis::{CONTACTED, Mark, Report, Row, explain, run};
+use crate::diagnosis::{Mark, Report, Row, explain, run};
+use crate::lang::tr;
 use crate::task::Task;
 
 /// While the page is shown.
@@ -39,12 +40,15 @@ impl View {
         let mut rest = area;
         match &self.task.last {
             None => {
-                let text = vec![Line::styled("Essai en cours…", DIM)];
-                rest = text_panel(target, rest, "Diagnostic", text);
+                let text = vec![Line::styled(tr("Essai en cours…", "Testing…"), DIM)];
+                rest = text_panel(target, rest, tr("Diagnostic", "Diagnosis"), text);
             }
             Some((_, Err(error))) => {
-                let text = vec![Line::styled(format!("▲ Essai impossible : {error}."), WARNING)];
-                rest = text_panel(target, rest, "Diagnostic", text);
+                let text = vec![Line::styled(
+                    tr!("▲ Essai impossible : {error}.", "▲ Cannot test: {error}."),
+                    WARNING,
+                )];
+                rest = text_panel(target, rest, tr("Diagnostic", "Diagnosis"), text);
             }
             Some((_, Ok(report))) => {
                 let explanation = explain(report);
@@ -53,23 +57,32 @@ impl View {
                     Span::styled(explanation.verdict, STRONG),
                 ])];
                 text.extend(explanation.advice.iter().map(|text| Line::from(format!("  {text}"))));
-                rest = text_panel(target, rest, "Diagnostic", text);
+                rest = text_panel(target, rest, tr("Diagnostic", "Diagnosis"), text);
                 rest = draw_chain(target, rest, &explanation.rows);
             }
         }
         let mut notes = Vec::new();
         if filtered {
-            let text = " ▲ Un filtre de NetScope est actif : il peut fausser cet essai.";
+            let text = tr(
+                " ▲ Un filtre de NetScope est actif : il peut fausser cet essai.",
+                " ▲ A NetScope filter is active: it can distort this test.",
+            );
             notes.push(Line::styled(text, WARNING));
         }
         if let Some((at, _)) = &self.task.last {
             let age = at.elapsed();
-            let style = if age > FRESH { WARNING } else { DIM };
-            let now = if self.task.is_running() { " Nouvel essai en cours…" } else { "" };
-            let text = format!(" Essai d'il y a {} s, refait toutes les 10 s.{now}", age.as_secs());
-            notes.push(Line::styled(text, style));
+            if age > FRESH {
+                let text = tr!(" ▲ Essai d'il y a {} s", " ▲ Tested {} s ago", age.as_secs());
+                notes.push(Line::styled(text, WARNING));
+            }
         }
-        notes.push(Line::styled(format!(" Contacte {CONTACTED}."), DIM));
+        notes.push(Line::styled(
+            tr(
+                " Contacte Cloudflare et Quad9 toutes les 10 s.",
+                " Contacts Cloudflare and Quad9 every 10 s.",
+            ),
+            DIM,
+        ));
         target.render_widget(Paragraph::new(notes).wrap(Wrap { trim: false }), rest);
     }
 }
@@ -103,7 +116,7 @@ fn draw_chain(target: &mut Frame, area: Rect, rows: &[Row]) -> Rect {
                 Span::styled(row.state.clone(), DIM),
             ])
         });
-        return text_panel(target, area, "Trajet", lines.collect());
+        return text_panel(target, area, tr("Trajet", "Path"), lines.collect());
     }
     let lines = links.iter().map(|rows| 2 * rows.len()).max().unwrap_or(0);
     let height = u16::try_from(lines + 2).unwrap_or(u16::MAX).min(area.height);

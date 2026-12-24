@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use netscope_proto::{Frame, Network};
 
 use crate::decode::{Application, Summary};
+use crate::lang::{Words, tr};
 use crate::names::Names;
 
 /// Longest filter. It also bounds how deep parentheses can go.
@@ -122,33 +123,105 @@ const KINDS: [(&str, Kind); 20] = [
 ];
 
 /// The guide: a group, a filter ready to use, and what it keeps.
-pub const GUIDE: [(&str, &str, &str); 26] = [
-    ("Protocole", "dns", "ou tcp udp icmp arp ipv6…"),
-    ("", "tls", "chiffré ; http : en clair"),
-    ("", "quic", "UDP 443, le web récent"),
-    ("Adresse", "ip.addr == 192.168.1.254", "d'un côté ou de l'autre"),
-    ("", "ip.src == 192.168.1.0/24", "qui envoie, tout un réseau"),
-    ("", "ip.dst == 1.1.1.1", "qui reçoit"),
-    ("", "ip.host contains \"google\"", "option Noms des sites"),
-    ("", "eth.addr == 02:00:00:00:00:01", "adresse de la carte"),
-    ("Port", "tcp.port == 443", "ou udp.port, ou port"),
-    ("", "udp.dstport == 53", "celui qui reçoit ; srcport"),
-    ("", "port in {80, 443, 8000..8100}", "un de ceux-là"),
-    ("Contenu", "dns.qry.name contains \"google\"", "nom demandé au DNS"),
-    ("", "frame contains \"GET \"", "dans les octets"),
-    ("", "\"réponse\"", "dans le texte de la ligne"),
-    ("", "frame.len > 1000", "taille en octets"),
-    ("", "tcp.flags.syn == 1", "début de connexion ; ou syn"),
-    ("", "tcp.flags.reset == 1", "connexion refusée ; ou rst"),
-    ("Sens", "sortant", "ou entrant"),
-    ("Assembler", "tcp and sortant", "les deux ; aussi &&"),
-    ("", "dns or arp", "l'un ou l'autre ; aussi ||"),
-    ("", "not arp", "tout sauf ; aussi !"),
-    ("", "(dns or arp) and entrant", "sans (), and passe avant or"),
-    ("Comparer", "ip.addr != 192.168.1.254", "aucun des deux côtés"),
-    ("", "tcp.len >= 1", "avec du contenu ; > < <="),
-    ("Raccourci", "192.168.1.254", "pour ip.addr == …"),
-    ("", ":443", "pour port == 443"),
+pub const GUIDE: [(Words, Words, Words); 26] = [
+    (
+        ("Protocole", "Protocol"),
+        ("dns", "dns"),
+        ("ou tcp udp icmp arp ipv6…", "or tcp udp icmp arp ipv6…"),
+    ),
+    (("", ""), ("tls", "tls"), ("chiffré ; http : en clair", "encrypted; http: in clear")),
+    (("", ""), ("quic", "quic"), ("UDP 443, le web récent", "UDP 443, the recent web")),
+    (
+        ("Adresse", "Address"),
+        ("ip.addr == 192.168.1.254", "ip.addr == 192.168.1.254"),
+        ("d'un côté ou de l'autre", "on one side or the other"),
+    ),
+    (
+        ("", ""),
+        ("ip.src == 192.168.1.0/24", "ip.src == 192.168.1.0/24"),
+        ("qui envoie, tout un réseau", "the sender, a whole network"),
+    ),
+    (("", ""), ("ip.dst == 1.1.1.1", "ip.dst == 1.1.1.1"), ("qui reçoit", "the receiver")),
+    (
+        ("", ""),
+        ("ip.host contains \"google\"", "ip.host contains \"google\""),
+        ("option Noms des sites", "option Names of sites"),
+    ),
+    (
+        ("", ""),
+        ("eth.addr == 02:00:00:00:00:01", "eth.addr == 02:00:00:00:00:01"),
+        ("adresse de la carte", "address of the card"),
+    ),
+    (
+        ("Port", "Port"),
+        ("tcp.port == 443", "tcp.port == 443"),
+        ("ou udp.port, ou port", "or udp.port, or port"),
+    ),
+    (
+        ("", ""),
+        ("udp.dstport == 53", "udp.dstport == 53"),
+        ("celui qui reçoit ; srcport", "of the receiver; srcport"),
+    ),
+    (
+        ("", ""),
+        ("port in {80, 443, 8000..8100}", "port in {80, 443, 8000..8100}"),
+        ("un de ceux-là", "one of these"),
+    ),
+    (
+        ("Contenu", "Content"),
+        ("dns.qry.name contains \"google\"", "dns.qry.name contains \"google\""),
+        ("nom demandé au DNS", "name asked to the DNS"),
+    ),
+    (
+        ("", ""),
+        ("frame contains \"GET \"", "frame contains \"GET \""),
+        ("dans les octets", "in the bytes"),
+    ),
+    (
+        ("", ""),
+        ("\"réponse\"", "\"answer\""),
+        ("dans le texte de la ligne", "in the text of the row"),
+    ),
+    (("", ""), ("frame.len > 1000", "frame.len > 1000"), ("taille en octets", "size in bytes")),
+    (
+        ("", ""),
+        ("tcp.flags.syn == 1", "tcp.flags.syn == 1"),
+        ("début de connexion ; ou syn", "start of connection; or syn"),
+    ),
+    (
+        ("", ""),
+        ("tcp.flags.reset == 1", "tcp.flags.reset == 1"),
+        ("connexion refusée ; ou rst", "connection refused; or rst"),
+    ),
+    (("Sens", "Way"), ("sortant", "out"), ("ou entrant", "or in")),
+    (
+        ("Assembler", "Combine"),
+        ("tcp and sortant", "tcp and out"),
+        ("les deux ; aussi &&", "both; also &&"),
+    ),
+    (("", ""), ("dns or arp", "dns or arp"), ("l'un ou l'autre ; aussi ||", "either; also ||")),
+    (("", ""), ("not arp", "not arp"), ("tout sauf ; aussi !", "all but; also !")),
+    (
+        ("", ""),
+        ("(dns or arp) and entrant", "(dns or arp) and in"),
+        ("sans (), and passe avant or", "without (), and binds first"),
+    ),
+    (
+        ("Comparer", "Compare"),
+        ("ip.addr != 192.168.1.254", "ip.addr != 192.168.1.254"),
+        ("aucun des deux côtés", "neither side"),
+    ),
+    (
+        ("", ""),
+        ("tcp.len >= 1", "tcp.len >= 1"),
+        ("avec du contenu ; > < <=", "with content; > < <="),
+    ),
+    (
+        ("Raccourci", "Shortcut"),
+        ("192.168.1.254", "192.168.1.254"),
+        ("pour ip.addr == …", "for ip.addr == …"),
+    ),
+    (("", ""), (":443", ":443"), ("pour port == 443", "for port == 443")),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,7 +279,9 @@ fn tokens(text: &str) -> Result<Vec<Token>, String> {
     let mut rest = text.trim_start();
     while let Some(first) = rest.chars().next() {
         if first == '"' {
-            let (inside, after) = rest[1..].split_once('"').ok_or("il manque un \" à la fin")?;
+            let (inside, after) = rest[1..]
+                .split_once('"')
+                .ok_or(tr("il manque un \" à la fin", "a \" is missing at the end"))?;
             found.push(Token::Quoted(inside.to_owned()));
             rest = after;
         } else if let Some(symbol) = SYMBOLS.iter().find(|symbol| rest.starts_with(**symbol)) {
@@ -263,13 +338,17 @@ impl Parser {
         }
         if self.take(&["("]) {
             let node = self.one()?;
-            return if self.take(&[")"]) { Ok(node) } else { Err("il manque une )".into()) };
+            return if self.take(&[")"]) {
+                Ok(node)
+            } else {
+                Err(tr("il manque une )", "a ) is missing").into())
+            };
         }
         match self.tokens.next() {
             Some(Token::Quoted(text)) if !text.is_empty() => Ok(Node::Row(text.to_lowercase())),
             Some(Token::Word(word)) => self.word(&word),
-            Some(token) => Err(format!("{} n'est pas à sa place", told(&token))),
-            None => Err("il manque la suite".into()),
+            Some(token) => Err(tr!("{} n'est pas à sa place", "{} is out of place", told(&token))),
+            None => Err(tr("il manque la suite", "something is missing after that").into()),
         }
     }
 
@@ -289,7 +368,12 @@ impl Parser {
         let text = if matches!(field, Field::Port(..)) { &word[1..] } else { word };
         value(field, &Token::Word(text.into()))
             .map(|value| Node::Compare(field, Operator::Equal, vec![value]))
-            .map_err(|_| format!("mot inconnu : {word} ; pour chercher un texte : \"{word}\""))
+            .map_err(|_| {
+                tr!(
+                    "mot inconnu : {word} ; pour chercher un texte : \"{word}\"",
+                    "unknown word: {word}; to look for a text: \"{word}\""
+                )
+            })
     }
 
     fn comparison(&mut self, name: &str, field: Field) -> Result<Node, String> {
@@ -307,7 +391,11 @@ impl Parser {
         }
         let found = OPERATORS.iter().find(|(names, _)| self.take(names));
         let Some((names, operator)) = found else {
-            return Err(format!("{name} attend une comparaison : {}", example(field)));
+            return Err(tr!(
+                "{name} attend une comparaison : {}",
+                "{name} needs a comparison: {}",
+                example(field)
+            ));
         };
         let possible = match field {
             Field::Bytes => *operator == Operator::Contains,
@@ -320,26 +408,35 @@ impl Parser {
             _ => *operator != Operator::Contains,
         };
         if !possible {
-            return Err(format!("{} ne va pas avec {name} : {}", names[0], example(field)));
+            return Err(tr!(
+                "{} ne va pas avec {name} : {}",
+                "{} does not go with {name}: {}",
+                names[0],
+                example(field)
+            ));
         }
-        let token = self.tokens.next().ok_or("il manque la valeur")?;
+        let token = self.tokens.next().ok_or(tr("il manque la valeur", "the value is missing"))?;
         Ok(Node::Compare(field, *operator, vec![value(field, &token)?]))
     }
 
     /// "{80, 443, 8000..8100}", with or without commas.
     fn set(&mut self, field: Field) -> Result<Vec<Value>, String> {
         if field == Field::Bytes {
-            return Err(format!("in ne va pas avec frame : {}", example(field)));
+            return Err(tr!(
+                "in ne va pas avec frame : {}",
+                "in does not go with frame: {}",
+                example(field)
+            ));
         }
         if !self.take(&["{"]) {
-            return Err("in attend une liste : {80, 443}".into());
+            return Err(tr("in attend une liste : {80, 443}", "in needs a list: {80, 443}").into());
         }
         let mut values = Vec::new();
         while !self.take(&["}"]) {
             if self.take(&[","]) {
                 continue;
             }
-            let token = self.tokens.next().ok_or("il manque une }")?;
+            let token = self.tokens.next().ok_or(tr("il manque une }", "a } is missing"))?;
             let range = match &token {
                 Token::Word(word) => word.split_once(".."),
                 _ => None,
@@ -351,13 +448,23 @@ impl Parser {
                         [Ok(Value::Range(low, _)), Ok(Value::Range(high, _))] if low <= high => {
                             Value::Range(low, high)
                         }
-                        _ => return Err(format!("intervalle incorrect : {}", told(&token))),
+                        _ => {
+                            return Err(tr!(
+                                "intervalle incorrect : {}",
+                                "wrong range: {}",
+                                told(&token)
+                            ));
+                        }
                     }
                 }
                 None => value(field, &token)?,
             });
         }
-        if values.is_empty() { Err("la liste est vide".into()) } else { Ok(values) }
+        if values.is_empty() {
+            Err(tr("la liste est vide", "the list is empty").into())
+        } else {
+            Ok(values)
+        }
     }
 }
 
@@ -400,7 +507,7 @@ fn hardware(text: &str) -> Option<[u8; 6]> {
 
 fn value(field: Field, token: &Token) -> Result<Value, String> {
     let (Token::Word(text) | Token::Quoted(text)) = token else {
-        return Err(format!("{} n'est pas une valeur", told(token)));
+        return Err(tr!("{} n'est pas une valeur", "{} is not a value", told(token)));
     };
     let found = match field {
         Field::Address(_) => text.parse().ok().map(Value::Network),
@@ -418,14 +525,14 @@ fn value(field: Field, token: &Token) -> Result<Value, String> {
         Field::Length | Field::TcpLength => number(text).map(|n| Value::Range(n, n)),
     };
     let what = match field {
-        Field::Address(_) => "une adresse",
-        Field::Hardware(_) => "une adresse de carte",
-        Field::Port(..) => "un port",
-        Field::Flag(_) => "0 ou 1",
-        Field::DnsName | Field::Host(_) | Field::Bytes => "un texte",
-        Field::Length | Field::TcpLength => "un nombre",
+        Field::Address(_) => tr("une adresse", "an address"),
+        Field::Hardware(_) => tr("une adresse de carte", "the address of a card"),
+        Field::Port(..) => tr("un port", "a port"),
+        Field::Flag(_) => tr("0 ou 1", "0 or 1"),
+        Field::DnsName | Field::Host(_) | Field::Bytes => tr("un texte", "a text"),
+        Field::Length | Field::TcpLength => tr("un nombre", "a number"),
     };
-    found.ok_or_else(|| format!("{} n'est pas {what}", told(token)))
+    found.ok_or_else(|| tr!("{} n'est pas {what}", "{} is not {what}", told(token)))
 }
 
 /// None accepts everything.
@@ -439,8 +546,12 @@ pub fn parse(text: &str) -> Result<Option<Filter>, String> {
     let root = parser.one()?;
     match parser.tokens.next() {
         None => Ok(Some(Filter { text: text.to_owned(), root })),
-        Some(Token::Symbol(")")) => Err("une ) de trop".into()),
-        Some(token) => Err(format!("avant {}, il manque and ou or", told(&token))),
+        Some(Token::Symbol(")")) => Err(tr("une ) de trop", "one ) too many").into()),
+        Some(token) => Err(tr!(
+            "avant {}, il manque and ou or",
+            "before {}, and or or is missing",
+            told(&token)
+        )),
     }
 }
 
@@ -721,10 +832,12 @@ mod tests {
 
     #[test]
     fn every_example_of_the_guide_is_right_and_fits_in_80_columns() {
+        let width = |text: &str| text.chars().count();
         for (group, text, about) in GUIDE {
-            assert!(parse(text).unwrap().is_some(), "{text}");
-            let width = |text: &str| text.chars().count();
-            assert!(width(group) <= 9 && width(text) <= 31 && width(about) <= 28, "{text}");
+            for [group, text, about] in [[group.0, text.0, about.0], [group.1, text.1, about.1]] {
+                assert!(parse(text).unwrap().is_some(), "{text}");
+                assert!(width(group) <= 9 && width(text) <= 31 && width(about) <= 28, "{text}");
+            }
         }
     }
 

@@ -1,4 +1,4 @@
-//! Page "Programmes": who uses the network, now or in the last days, and with
+//! Page tr("Programmes", "Programs"): who uses the network, now or in the last days, and with
 //! which addresses.
 
 use netscope_proto::{History, Programs, Protocol, Request, Rule};
@@ -15,6 +15,7 @@ use super::theme::{
     sparkline, split, title,
 };
 use crate::gap::Gap;
+use crate::lang::{Words, tr, words};
 use crate::names::Names;
 use crate::programs::{Activity, Exchange, Identity, Program};
 use crate::service::Failure;
@@ -27,13 +28,13 @@ enum Tab {
     Ports,
 }
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Present, "Maintenant"),
-    (Tab::Ports, "Ports ouverts"),
+const TABS: [(Tab, Words); 5] = [
+    (Tab::Present, ("Maintenant", "Now")),
+    (Tab::Ports, ("Ports ouverts", "Open ports")),
     // Only with the history.
-    (Tab::Past(Period::Day), "24 heures"),
-    (Tab::Past(Period::Week), "7 jours"),
-    (Tab::Past(Period::Month), "30 jours"),
+    (Tab::Past(Period::Day), ("24 heures", "24 hours")),
+    (Tab::Past(Period::Week), ("7 jours", "7 days")),
+    (Tab::Past(Period::Month), ("30 jours", "30 days")),
 ];
 const WITHOUT_HISTORY: usize = 2;
 
@@ -92,7 +93,7 @@ impl View {
         self.ports.work(shown && self.tab() == Tab::Ports)
     }
 
-    fn tabs(&self) -> &'static [(Tab, &'static str)] {
+    fn tabs(&self) -> &'static [(Tab, Words)] {
         if self.has_history { &TABS } else { &TABS[..WITHOUT_HISTORY] }
     }
 
@@ -180,9 +181,12 @@ impl View {
             return self.history.block(period);
         }
         let program = self.activity.programs.get(self.position());
-        let program = program.ok_or("aucun programme à bloquer")?;
+        let program = program.ok_or(tr("aucun programme à bloquer", "no program to block"))?;
         let path = program.path.clone();
-        let path = path.ok_or("le fichier de ce programme est inconnu : blocage impossible")?;
+        let path = path.ok_or(tr(
+            "le fichier de ce programme est inconnu : blocage impossible",
+            "the file of this program is unknown: it cannot be blocked",
+        ))?;
         Ok(Request::Add { rule: Rule::Program { path } })
     }
 
@@ -192,11 +196,17 @@ impl View {
         if let Some([received, sent]) = self.gap.unexplained() {
             let rates = amount(Some(received), Some(sent), unit, width);
             let room = room(width, &rates);
-            let text = Span::styled(shorten("▲ Sans programme connu", room), WARNING);
+            let text = Span::styled(
+                shorten(tr("▲ Sans programme connu", "▲ Without a known program"), room),
+                WARNING,
+            );
             lines.push(row(vec![text], rates, width, false));
         }
         if !self.activity.complete && self.activity.is_read() {
-            let text = "▲ Liste incomplète : trop d'échanges à suivre";
+            let text = tr(
+                "▲ Liste incomplète : trop d'échanges à suivre",
+                "▲ Incomplete list: too much traffic to follow",
+            );
             lines.push(Line::styled(text, WARNING));
         }
         lines
@@ -205,10 +215,13 @@ impl View {
     /// What to show instead of the list.
     fn message(&self) -> Option<Line<'static>> {
         match &self.last {
-            None => Some(Line::styled("Lecture…", DIM)),
+            None => Some(Line::styled(tr("Lecture…", "Reading…"), DIM)),
             Some(Err(failure)) => Some(Line::styled(format!("▲ {failure}."), WARNING)),
             Some(Ok(())) if self.activity.programs.is_empty() => {
-                let text = "Aucun programme n'a utilisé le réseau depuis une minute.";
+                let text = tr(
+                    "Aucun programme n'a utilisé le réseau depuis une minute.",
+                    "No program has used the network for a minute.",
+                );
                 Some(Line::styled(text, DIM))
             }
             Some(Ok(())) => None,
@@ -217,7 +230,7 @@ impl View {
 
     /// The list, without details nor selection, for another page.
     pub fn draw_busiest(&self, target: &mut Frame, area: Rect, unit: Unit, clicks: &mut Clicks) {
-        self.draw_list(target, area, "Programmes", unit, None, clicks);
+        self.draw_list(target, area, tr("Programmes", "Programs"), unit, None, clicks);
     }
 
     fn draw_list(
@@ -230,15 +243,12 @@ impl View {
         clicks: &mut Clicks,
     ) {
         let programs = &self.activity.programs;
-        let corner = if programs.is_empty() {
-            Line::default()
-        } else {
-            Line::styled(format!("{} depuis une minute", programs.len()), DIM)
-        };
         let corner = match self.new_count() {
-            0 => corner,
-            1 => Line::styled("▲ 1 nouveau en 24 h", WARNING),
-            count => Line::styled(format!("▲ {count} nouveaux en 24 h"), WARNING),
+            0 => Line::default(),
+            1 => Line::styled(tr("▲ 1 nouveau en 24 h", "▲ 1 new in 24 h"), WARNING),
+            count => {
+                Line::styled(tr!("▲ {count} nouveaux en 24 h", "▲ {count} new in 24 h"), WARNING)
+            }
         };
         let inside = panel(target, area, title(name), corner);
         let width = usize::from(inside.width);
@@ -255,7 +265,7 @@ impl View {
             let new = self.history.new_programs().contains(&programs[i].identity);
             program_line(&programs[i], new, Some(i) == selected, width, unit)
         };
-        let what = (programs.len(), selected.unwrap_or(0), "programme");
+        let what = (programs.len(), selected.unwrap_or(0), tr("programme", "program"));
         let click = |i| if selected.is_some() { Target::Row(i) } else { Target::Program(i) };
         list(target, rows, what, line, click, clicks);
         target.render_widget(Paragraph::new(below), notes);
@@ -267,14 +277,13 @@ impl View {
         area: Rect,
         unit: Unit,
         names: &Names,
-        card: Option<&str>,
         clicks: &mut Clicks,
     ) {
         let [periods, area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
         self.draw_tabs(target, periods, clicks);
         if self.tab() == Tab::Ports {
-            return self.ports.draw(target, area, card, clicks);
+            return self.ports.draw(target, area, clicks);
         }
         if let Some(period) = self.period() {
             return self.history.draw(target, area, period, clicks);
@@ -283,13 +292,20 @@ impl View {
         let selected = self.position();
         let Some(program) = programs.get(selected) else {
             let height = area.height.min(6);
-            self.draw_list(target, Rect { height, ..area }, "Programmes", unit, None, clicks);
+            self.draw_list(
+                target,
+                Rect { height, ..area },
+                tr("Programmes", "Programs"),
+                unit,
+                None,
+                clicks,
+            );
             return;
         };
         let doubts = self.doubts(area.width.into(), unit).len();
         let wanted = count_lines(programs.len() + doubts) + 2;
         let (top, side) = split(area, wanted, 9);
-        self.draw_list(target, top, "Programmes", unit, Some(selected), clicks);
+        self.draw_list(target, top, tr("Programmes", "Programs"), unit, Some(selected), clicks);
         if let Some(side) = side {
             draw_details(target, side, program, unit, names);
         }
@@ -301,7 +317,7 @@ impl View {
         let mut place = area;
         for (i, (_, name)) in self.tabs().iter().enumerate() {
             let style = if i == self.tab { ACTIVE } else { DIM };
-            let text = Span::styled(format!(" {name} "), style);
+            let text = Span::styled(format!(" {} ", words(*name)), style);
             place.width = u16::try_from(text.width()).unwrap_or(u16::MAX);
             let shown = place.intersection(area);
             target.render_widget(text, shown);
@@ -324,7 +340,7 @@ fn program_line(
 ) -> Line<'static> {
     const SPARK: usize = 12;
     let owner = program.identity.owner_text();
-    let tag = if new { "  nouveau" } else { "" };
+    let tag = if new { tr("  nouveau", "  new") } else { "" };
     let volume = &program.volume;
     let mut right =
         amount(volume.received_bytes_per_second, volume.sent_bytes_per_second, unit, width);
@@ -348,8 +364,8 @@ fn program_line(
 fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit, names: &Names) {
     let name = shorten(&program.identity.label(), usize::from(area.width) / 2);
     let corner = match program.processes.as_slice() {
-        [only] => format!("processus {only}"),
-        several => format!("{} processus", several.len()),
+        [only] => tr!("processus {only}", "process {only}"),
+        several => tr!("{} processus", "{} processes", several.len()),
     };
     let inside = panel(target, area, Line::styled(name, ACCENT), Line::styled(corner, DIM));
     let width = usize::from(inside.width);
@@ -357,23 +373,23 @@ fn draw_details(target: &mut Frame, area: Rect, program: &Program, unit: Unit, n
         Line::from(vec![Span::styled(format!("{name:<9}"), DIM), Span::raw(text)])
     };
     // What the key b would block: a script shows its interpreter here.
-    let file = program
-        .path
-        .as_ref()
-        .map_or_else(|| "inconnu : ne peut pas être bloqué".into(), |path| escape(path.as_bytes()));
+    let file = program.path.as_ref().map_or_else(
+        || tr("inconnu : ne peut pas être bloqué", "unknown: cannot be blocked").into(),
+        |path| escape(path.as_bytes()),
+    );
     let volume = &program.volume;
     let [received, sent] =
         [volume.received_bytes, volume.sent_bytes].map(|bytes| size(bytes as f64));
-    let total = format!("↓ {received}  ↑ {sent}  avec ces adresses");
+    let total = format!("↓ {received}  ↑ {sent}");
     let facts = vec![
-        fact("Fichier", shorten(&file, width.saturating_sub(9))),
-        fact("Échangé", shorten(&total, width.saturating_sub(9))),
+        fact(tr("Fichier", "File"), shorten(&file, width.saturating_sub(9))),
+        fact(tr("Échangé", "Traffic"), shorten(&total, width.saturating_sub(9))),
         Line::default(),
     ];
     let [top, rest] = Layout::vertical([Constraint::Length(3), Constraint::Min(0)]).areas(inside);
     target.render_widget(Paragraph::new(facts), top);
     let line = |i: usize| peer_line(&program.peers[i], width, unit, names);
-    let what = (program.peers.len(), 0, "adresse");
+    let what = (program.peers.len(), 0, tr("adresse", "address"));
     // The addresses cannot be selected.
     list(target, rest, what, line, Target::Row, &mut Clicks::new());
 }
@@ -385,20 +401,20 @@ fn peer_line(exchange: &Exchange, width: usize, unit: Unit, names: &Names) -> Li
         Protocol::Udp => "udp",
         Protocol::Mptcp => "mptcp",
         Protocol::Ping => "ping",
-        Protocol::Raw => "paquets bruts",
-        Protocol::Frame => "trames directes",
-        Protocol::Other => "autre protocole",
+        Protocol::Raw => tr("paquets bruts", "raw packets"),
+        Protocol::Frame => tr("trames directes", "direct frames"),
+        Protocol::Other => tr("autre protocole", "other protocol"),
     };
     // "vers" would be wrong: here the other machine came to us.
     let port = if peer.port == 0 {
         format!(" {protocol}")
     } else if peer.served {
-        format!(" ici {protocol} {}", peer.port)
+        tr!(" ici {protocol} {}", " here {protocol} {}", peer.port)
     } else {
         format!(" {protocol} {}", peer.port)
     };
     let address = match peer.protocol {
-        Protocol::Frame => "adresse inconnue".into(),
+        Protocol::Frame => tr("adresse inconnue", "unknown address").into(),
         _ => peer.address.to_string(),
     };
     let volume = &exchange.volume;

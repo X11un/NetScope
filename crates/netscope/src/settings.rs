@@ -1,6 +1,7 @@
 //! What the user prefers on the screen. Kept by the interface, in the home
 //! directory: the service has nothing to do with it.
 
+use crate::lang::{Language, tr};
 use std::fs::{self, DirBuilder};
 use std::io;
 use std::os::unix::fs::DirBuilderExt;
@@ -23,6 +24,7 @@ pub enum Theme {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: Language,
     pub theme: Theme,
     /// Where captures are saved, as typed. Empty for the home directory.
     pub folder: String,
@@ -39,7 +41,7 @@ fn file() -> Option<PathBuf> {
 }
 
 fn folder(text: &str, home: Option<PathBuf>) -> Result<PathBuf, String> {
-    let missing = || "dossier personnel inconnu".to_owned();
+    let missing = || tr("dossier personnel inconnu", "unknown home folder").to_owned();
     let path = match text.strip_prefix('~') {
         None if text.is_empty() => home.ok_or_else(missing)?,
         Some("") => home.ok_or_else(missing)?,
@@ -49,10 +51,10 @@ fn folder(text: &str, home: Option<PathBuf>) -> Result<PathBuf, String> {
         _ => PathBuf::from(text),
     };
     if !path.is_absolute() {
-        return Err("commencez par / ou par ~/".into());
+        return Err(tr("commencez par / ou par ~/", "start with / or ~/").into());
     }
     if !path.is_dir() {
-        return Err("ce dossier n'existe pas".into());
+        return Err(tr("ce dossier n'existe pas", "this folder does not exist").into());
     }
     Ok(path)
 }
@@ -65,7 +67,9 @@ impl Settings {
     }
 
     pub fn write(&self) -> io::Result<()> {
-        let path = file().ok_or_else(|| io::Error::other("dossier personnel inconnu"))?;
+        let path = file().ok_or_else(|| {
+            io::Error::other(tr("dossier personnel inconnu", "unknown home folder"))
+        })?;
         self.write_to(&path)
     }
 
@@ -107,7 +111,8 @@ mod tests {
     fn settings_come_back_as_they_were() {
         let directory = std::env::temp_dir().join(format!("netscope-{}", std::process::id()));
         let path = directory.join("a").join("settings.json");
-        let settings = Settings { theme: Theme::Forest, folder: "~/x".into() };
+        let settings =
+            Settings { language: Language::English, theme: Theme::Forest, folder: "~/x".into() };
         settings.write_to(&path).unwrap();
         settings.write_to(&path).unwrap();
         let back: Settings = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

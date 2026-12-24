@@ -6,6 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use netscope_proto::Frame;
 
+use crate::lang::tr;
 use crate::text::escape;
 
 const DNS: u16 = 53;
@@ -68,7 +69,7 @@ pub fn summary(frame: &Frame) -> Summary {
     let (Some(to), Some(from)) =
         (bytes.first_chunk(), bytes.get(6..).and_then(<[u8]>::first_chunk))
     else {
-        summary.info = "trop courte".into();
+        summary.info = tr("trop courte", "too short").into();
         return summary;
     };
     summary.facts.hardware = Some([*from, *to]);
@@ -91,8 +92,8 @@ pub fn summary(frame: &Frame) -> Summary {
     };
     if known.is_none() && summary.info.is_empty() {
         summary.info = match kind {
-            0x0800 | 0x86dd | 0x0806 => "incomplète".into(),
-            ..0x0600 => "réseau local".into(),
+            0x0800 | 0x86dd | 0x0806 => tr("incomplète", "incomplete").into(),
+            ..0x0600 => tr("réseau local", "local network").into(),
             _ => format!("type 0x{kind:04x}"),
         };
     }
@@ -105,8 +106,8 @@ fn arp(bytes: &[u8], summary: &mut Summary) -> Option<()> {
     summary.protocol = "ARP";
     summary.facts.addresses = Some([sender.into(), target.into()]);
     summary.info = match u16_at(bytes, 6)? {
-        1 => format!("qui a {target} ? demandé par {sender}"),
-        _ => format!("{sender} est à {}", hardware(bytes.get(8..14)?)),
+        1 => tr!("qui a {target} ? demandé par {sender}", "who has {target}? asked by {sender}"),
+        _ => tr!("{sender} est à {}", "{sender} is at {}", hardware(bytes.get(8..14)?)),
     };
     Some(())
 }
@@ -160,7 +161,7 @@ fn transport(
     summary.facts.transport = Some(protocol);
     if later {
         summary.protocol = "IP";
-        summary.info = "suite d'un paquet découpé".into();
+        summary.info = tr("suite d'un paquet découpé", "rest of a split packet").into();
         return Some(());
     }
     let ports = Some((u16_at(bytes, 0), u16_at(bytes, 2)));
@@ -185,7 +186,7 @@ fn transport(
             // Without a known size, what follows the header is content too.
             if size != Some(0) {
                 if let Some(size) = size {
-                    summary.info = format!("{size} octets");
+                    summary.info = tr!("{size} octets", "{size} bytes");
                 }
                 application(bytes.get(header..).unwrap_or_default(), summary);
             }
@@ -194,7 +195,7 @@ fn transport(
             let (a, b) = show_ports()?;
             summary.protocol = "UDP";
             let size = usize::from(u16_at(bytes, 4)?).saturating_sub(8);
-            summary.info = format!("{size} octets");
+            summary.info = tr!("{size} octets", "{size} bytes");
             if (a == DNS || b == DNS || a == MDNS)
                 && let Some((text, question)) = dns(bytes.get(8..)?)
             {
@@ -208,11 +209,11 @@ fn transport(
             let kind = *bytes.first()?;
             summary.info = match (protocol, kind) {
                 (1, 8) | (58, 128) => "ping".into(),
-                (1, 0) | (58, 129) => "réponse au ping".into(),
-                (1, 3) | (58, 1) => "destination injoignable".into(),
-                (1, 11) | (58, 3) => "durée de vie dépassée".into(),
-                (58, 2) => "paquet trop gros".into(),
-                (58, 133..=136) => "voisins et routeurs".into(),
+                (1, 0) | (58, 129) => tr("réponse au ping", "ping reply").into(),
+                (1, 3) | (58, 1) => tr("destination injoignable", "destination unreachable").into(),
+                (1, 11) | (58, 3) => tr("durée de vie dépassée", "time to live exceeded").into(),
+                (58, 2) => tr("paquet trop gros", "packet too big").into(),
+                (58, 133..=136) => tr("voisins et routeurs", "neighbours and routers").into(),
                 _ => format!("type {kind}"),
             };
         }
@@ -221,7 +222,7 @@ fn transport(
         47 => summary.protocol = "GRE",
         _ => {
             summary.protocol = "IP";
-            summary.info = format!("protocole {protocol}");
+            summary.info = tr!("protocole {protocol}", "protocol {protocol}");
         }
     }
     Some(())
@@ -249,7 +250,10 @@ fn dns(bytes: &[u8]) -> Option<(String, Option<String>)> {
     let flags = u16_at(bytes, 2)?;
     let answer = flags & 0x8000 != 0;
     if u16_at(bytes, 4)? == 0 {
-        return Some((if answer { "annonce" } else { "question" }.into(), None));
+        return Some((
+            if answer { tr("annonce", "announcement") } else { "question" }.into(),
+            None,
+        ));
     }
     let mut name = String::new();
     let mut rest = bytes.get(12..)?;
@@ -268,10 +272,10 @@ fn dns(bytes: &[u8]) -> Option<(String, Option<String>)> {
         }
     }
     let what = match (answer, flags & 0x0f) {
-        (false, _) => "demande",
-        (true, 0) => "réponse",
-        (true, 3) => "n'existe pas",
-        (true, _) => "échec",
+        (false, _) => tr("demande", "query"),
+        (true, 0) => tr("réponse", "answer"),
+        (true, 3) => tr("n'existe pas", "does not exist"),
+        (true, _) => tr("échec", "failure"),
     };
     Some((format!("{what} {name}"), Some(name.to_lowercase())))
 }

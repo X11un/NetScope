@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use netscope_proto::{Frame, Item, Request, Response, next_item};
 
+use crate::lang::tr;
 use crate::service::{Failure, open};
 
 /// Most frames kept, and most bytes: the oldest ones leave first.
@@ -220,7 +221,7 @@ fn save(frames: &[Arc<Frame>], folder: &Path) -> io::Result<PathBuf> {
             Err(error) => return Err(error),
         }
     }
-    Err(io::Error::other("trop de fichiers netscope-….pcap"))
+    Err(io::Error::other(tr("trop de fichiers netscope-….pcap", "too many netscope-….pcap files")))
 }
 
 /// Writes in its own thread: a disk can be slow.
@@ -230,9 +231,9 @@ pub fn save_later(frames: Vec<Arc<Frame>>, folder: PathBuf) -> Receiver<String> 
         let text = match save(&frames, &folder) {
             Ok(path) => {
                 let path = crate::text::escape(path.as_os_str().as_encoded_bytes());
-                format!("{} trames enregistrées dans {path}", frames.len())
+                tr!("{} trames enregistrées dans {path}", "{} frames saved in {path}", frames.len())
             }
-            Err(error) => format!("enregistrement impossible : {error}"),
+            Err(error) => tr!("enregistrement impossible : {error}", "cannot save: {error}"),
         };
         _ = sender.send(text);
     };

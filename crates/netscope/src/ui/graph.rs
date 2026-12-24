@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use super::theme::{DIM, Way, panel};
+use crate::lang::{tr, words};
 use crate::text::{Unit, rate};
 use crate::traffic::Rates;
 
@@ -36,8 +37,8 @@ fn height(rate: f64, scale: f64, full: usize) -> usize {
 
 fn age_text(seconds: usize) -> String {
     match seconds {
-        0..120 => format!("il y a {seconds} s"),
-        _ => format!("il y a {} min", seconds / 60),
+        0..120 => tr!("il y a {seconds} s", "{seconds} s ago"),
+        _ => tr!("il y a {} min", "{} min ago", seconds / 60),
     }
 }
 
@@ -49,11 +50,13 @@ pub fn draw(target: &mut Frame, area: Rect, way: &Way, rates: &Rates, (unit, sta
     let scale = scale_for(maximum.unwrap_or(0.0), unit);
     let current = if stale { None } else { rates.current() };
     let name = Line::from(vec![
-        Span::styled(format!("{} {}  ", way.arrow, way.title), way.text),
+        Span::styled(format!("{} {}  ", way.arrow, words(way.title)), way.text),
         Span::styled(show(current), way.text),
     ]);
-    let corner =
-        Line::styled(format!("moy. {}  max. {}", show(rates.average(seconds)), show(maximum)), DIM);
+    let corner = Line::styled(
+        tr!("moy. {}  max. {}", "avg. {}  max. {}", show(rates.average(seconds)), show(maximum)),
+        DIM,
+    );
     let inside = panel(target, area, name, corner);
     // The last line is for the time.
     let rows = usize::from(inside.height).saturating_sub(1);
@@ -79,12 +82,14 @@ pub fn draw(target: &mut Frame, area: Rect, way: &Way, rates: &Rates, (unit, sta
         })
         .collect();
     let old = age_text(seconds);
-    let top = format!("haut : {}", rate(scale, unit).replace(",0", ""));
-    let used = old.chars().count() + top.chars().count() + "maintenant".len();
+    let scale = rate(scale, unit).replace(tr(",0", ".0"), "");
+    let top = tr!("haut : {scale}", "top: {scale}");
+    let now = tr("maintenant", "now");
+    let used = old.chars().count() + top.chars().count() + now.len();
     lines.push(if used + 4 <= columns {
         let space = columns - used;
         let (before, after) = (" ".repeat(space / 2), " ".repeat(space - space / 2));
-        Line::styled(format!("{old}{before}{top}{after}maintenant"), DIM)
+        Line::styled(format!("{old}{before}{top}{after}{now}"), DIM)
     } else {
         Line::styled(top, DIM)
     });

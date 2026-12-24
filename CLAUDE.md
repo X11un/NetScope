@@ -5,7 +5,7 @@ Prototype de référence, à ne jamais modifier : `~/Dev/C/NetScope`.
 
 ## Travailler avec l'utilisateur
 - Parler français, simplement et brièvement. Code, commentaires et commits en anglais ;
-  textes affichés par le programme en français.
+  textes affichés en français et en anglais, côte à côte avec `tr` (`lang.rs`).
 - Une étape à la fois : montrer le résultat, dire comment l'essayer et ce qui n'est pas
   vérifié, puis attendre son avis. Étapes : 1 débit, 2 un filtre XDP, 3 programmes,
   4 filtres complets, 5 réseau et diagnostic, 6 installation.

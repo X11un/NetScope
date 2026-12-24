@@ -36,8 +36,8 @@ Les filtres gardés restent dans la liste, mais sont **désactivés** à chaque 
 
 ## Paramètres
 
-Touche `o`. On y choisit aussi le thème et le dossier où enregistrer les trames. Les options sont
-toutes éteintes après l'installation.
+Touche `o`. On y choisit aussi la langue (français ou anglais), le thème et le dossier où
+enregistrer les trames. Les options sont toutes éteintes après l'installation.
 
 - **Historique des programmes** : 30 jours, sur cette machine seulement. Pour chaque programme,
   son fichier et ses octets par heure et par jour, jamais les adresses ni le contenu. Dans la page

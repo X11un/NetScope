@@ -1,5 +1,6 @@
 //! Text shown to the user.
 
+use crate::lang::{decimal, tr};
 use std::fmt::Write;
 
 /// Makes untrusted bytes safe for a terminal: only printable ASCII stays as it
@@ -87,7 +88,7 @@ fn quantity(amount: f64, unit: &str) -> String {
         prefix += 1;
     }
     let decimals = usize::from(value < 99.95);
-    format!("{value:.decimals$} {}{unit}", PREFIXES[prefix]).replace('.', ",")
+    decimal(format!("{value:.decimals$} {}{unit}", PREFIXES[prefix]))
 }
 
 /// A length of time: "3 h".
@@ -96,18 +97,18 @@ pub fn ago(seconds: u64) -> String {
         0..60 => format!("{seconds} s"),
         60..3600 => format!("{} min", seconds / 60),
         3600..172_800 => format!("{} h", seconds / 3600),
-        _ => format!("{} jours", seconds / 86_400),
+        _ => tr!("{} jours", "{} days", seconds / 86_400),
     }
 }
 
 /// A size, 7 columns at most: "88,3 ko".
 pub fn size(bytes: f64) -> String {
-    quantity(bytes, "o")
+    quantity(bytes, tr("o", "B"))
 }
 
 pub fn rate(bytes_per_second: f64, unit: Unit) -> String {
     let name = match unit {
-        Unit::Bytes => "o/s",
+        Unit::Bytes => tr("o/s", "B/s"),
         Unit::Bits => "bit/s",
     };
     quantity(bytes_per_second * unit.per_byte(), name)

@@ -1,4 +1,4 @@
-//! The past of the page "Programmes": who used the network, and how much.
+//! The past of the page tr("Programmes", "Programs"): who used the network, and how much.
 
 use std::collections::HashSet;
 
@@ -13,6 +13,7 @@ use super::theme::{
     ACCENT, Clicks, DIM, RECEIVED, SENT, STRONG, Target, WARNING, columns, list, marker, panel,
     room, row, split, title,
 };
+use crate::lang::tr;
 use crate::programs::Identity;
 use crate::service::Failure;
 use crate::text::{ago, escape, shorten, size};
@@ -33,6 +34,14 @@ impl Period {
             Self::Day => usage.last_hours(now, KEPT_HOURS),
             Self::Week => usage.last_days(now, 7),
             Self::Month => usage.last_days(now, KEPT_DAYS),
+        }
+    }
+
+    fn seconds(self) -> u64 {
+        match self {
+            Self::Day => DAY,
+            Self::Week => 7 * DAY,
+            Self::Month => u64::from(KEPT_DAYS) * DAY,
         }
     }
 
@@ -112,13 +121,17 @@ impl View {
 
     pub fn block(&self, period: Period) -> Result<Request, &'static str> {
         let programs = self.programs(period);
-        let (past, _) =
-            programs.get(self.position(&programs)).ok_or("aucun programme à bloquer")?;
+        let (past, _) = programs
+            .get(self.position(&programs))
+            .ok_or(tr("aucun programme à bloquer", "no program to block"))?;
         match &past.file {
             Some(path) if path.starts_with('/') => {
                 Ok(Request::Add { rule: Rule::Program { path: path.clone() } })
             }
-            _ => Err("fichier inconnu : ce programme ne peut pas être bloqué"),
+            _ => Err(tr(
+                "fichier inconnu : ce programme ne peut pas être bloqué",
+                "unknown file: this program cannot be blocked",
+            )),
         }
     }
 
@@ -128,10 +141,11 @@ impl View {
             other => {
                 let line = match other {
                     Some(Err(failure)) => Line::styled(format!("▲ {failure}."), WARNING),
-                    _ => Line::styled("Lecture…", DIM),
+                    _ => Line::styled(tr("Lecture…", "Reading…"), DIM),
                 };
                 let place = Rect { height: area.height.min(5), ..area };
-                let inside = panel(target, place, title("Programmes"), Line::default());
+                let inside =
+                    panel(target, place, title(tr("Programmes", "Programs")), Line::default());
                 target.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), inside);
                 return;
             }
@@ -142,21 +156,25 @@ impl View {
         let lines = programs.len().max(1) + notes.len() + 2;
         let (top, side) = split(area, u16::try_from(lines).unwrap_or(u16::MAX), 10);
         let plural = if programs.len() > 1 { "s" } else { "" };
-        let count = format!("{} programme{plural}", programs.len());
-        let inside = panel(target, top, title("Historique"), Line::styled(count, DIM));
+        let count = tr!("{} programme{plural}", "{} program{plural}", programs.len());
+        let inside =
+            panel(target, top, title(tr("Historique", "History")), Line::styled(count, DIM));
         let height = u16::try_from(notes.len()).unwrap_or(u16::MAX);
         let [rows, below] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(height)]).areas(inside);
         target.render_widget(Paragraph::new(notes), below);
         if programs.is_empty() {
-            target.render_widget(Line::styled("Rien dans cette période.", DIM), rows);
+            target.render_widget(
+                Line::styled(tr("Rien dans cette période.", "Nothing in this period."), DIM),
+                rows,
+            );
             return;
         }
         let line = |i: usize| {
             let (past, total) = programs[i];
             program_line(past, total, is_new(past, history), i == selected, rows.width.into())
         };
-        let what = (programs.len(), selected, "programme");
+        let what = (programs.len(), selected, tr("programme", "program"));
         list(target, rows, what, line, Target::Row, clicks);
         if let (Some(side), Some((past, total))) = (side, programs.get(selected)) {
             draw_details(target, side, past, *total, (period, history.now));
@@ -169,21 +187,32 @@ fn notes(history: &History, period: Period) -> Vec<Line<'static>> {
     let others = period.total(&history.others, history.now);
     if others != [0; 2] {
         let [received, sent] = others.map(|bytes| size(bytes as f64));
-        let text = format!("▲ Liste pleine : ↓ {received} ↑ {sent} d'autres programmes");
+        let text = tr!(
+            "▲ Liste pleine : ↓ {received} ↑ {sent} d'autres programmes",
+            "▲ List full: ↓ {received} ↑ {sent} of other programs"
+        );
         notes.push(Line::styled(text, WARNING));
     }
     if history.partial {
-        notes.push(Line::styled("▲ Historique incomplet : trop d'échanges à suivre", WARNING));
+        notes.push(Line::styled(
+            tr(
+                "▲ Historique incomplet : trop d'échanges à suivre",
+                "▲ History incomplete: too much traffic to follow",
+            ),
+            WARNING,
+        ));
     }
     if history.unsaved {
-        let text = "▲ Historique non enregistré : perdu à l'arrêt du service";
+        let text = tr(
+            "▲ Historique non enregistré : perdu à l'arrêt du service",
+            "▲ History not saved: lost when the service stops",
+        );
         notes.push(Line::styled(text, WARNING));
     }
     let age = history.now.saturating_sub(history.since);
-    notes.push(Line::styled(format!("Enregistré depuis {}.", ago(age)), DIM));
-    if age < DAY {
-        let text = "Les nouveaux programmes seront signalés après le premier jour.";
-        notes.push(Line::styled(text, DIM));
+    // Else the list would look like the whole period.
+    if age < period.seconds() {
+        notes.push(Line::styled(tr!("Enregistré depuis {}.", "Recorded for {}.", ago(age)), DIM));
     }
     notes
 }
@@ -210,7 +239,7 @@ fn program_line(
     let identity = Identity::of_past(past);
     let right = totals(total, width);
     let owner = identity.owner_text();
-    let tag = if new { "  nouveau" } else { "" };
+    let tag = if new { tr("  nouveau", "  new") } else { "" };
     let taken = 2 + owner.chars().count() + tag.len();
     let label = shorten(&identity.label(), room(width, &right).saturating_sub(taken));
     let left = vec![
@@ -236,7 +265,10 @@ fn draw_details(
         let text = shorten(&text, width.saturating_sub(9));
         Line::from(vec![Span::styled(format!("{name:<9}"), DIM), Span::raw(text)])
     };
-    let file = past.file.as_ref().map_or_else(|| "aucun".into(), |file| escape(file.as_bytes()));
+    let file = past
+        .file
+        .as_ref()
+        .map_or_else(|| tr("aucun", "none").into(), |file| escape(file.as_bytes()));
     let [received, sent] = total.map(|bytes| size(bytes as f64));
     let slots: Vec<f64> = period
         .slots(&past.usage, now)
@@ -244,17 +276,23 @@ fn draw_details(
         .map(|slot| slot[0].saturating_add(slot[1]) as f64)
         .collect();
     let (each, oldest) = match period {
-        Period::Day => ("une heure", "il y a 24 h"),
-        Period::Week => ("un jour", "il y a 7 jours"),
-        Period::Month => ("un jour", "il y a 30 jours"),
+        Period::Day => (tr("une heure", "an hour"), tr("il y a 24 h", "24 h ago")),
+        Period::Week => (tr("un jour", "a day"), tr("il y a 7 jours", "7 days ago")),
+        Period::Month => (tr("un jour", "a day"), tr("il y a 30 jours", "30 days ago")),
     };
     let highest = slots.iter().copied().fold(0.0, f64::max);
     let [first, last] = [past.first, past.last].map(|time| ago(now.saturating_sub(time)));
     let facts = vec![
-        fact("Fichier", file),
-        fact("Vu", format!("première fois il y a {first}, dernière il y a {last}")),
-        fact("Échangé", format!("↓ {received}  ↑ {sent}")),
-        fact("Au plus", format!("{} en {each}", size(highest))),
+        fact(tr("Fichier", "File"), file),
+        fact(
+            tr("Vu", "Seen"),
+            tr!(
+                "première fois il y a {first}, dernière il y a {last}",
+                "first {first} ago, last {last} ago"
+            ),
+        ),
+        fact(tr("Échangé", "Traffic"), format!("↓ {received}  ↑ {sent}")),
+        fact(tr("Au plus", "Highest"), tr!("{} en {each}", "{} in {each}", size(highest))),
         Line::default(),
     ];
     let [top, chart, axis] =
@@ -264,9 +302,10 @@ fn draw_details(
     let chart = Rect { height: chart.height.min(8), ..chart };
     let used = columns(target, chart, &slots);
     let axis = Rect { y: chart.bottom(), height: axis.height, ..axis }.intersection(inside);
-    let space = used.saturating_sub(oldest.chars().count() + "maintenant".len());
+    let now = tr("maintenant", "now");
+    let space = used.saturating_sub(oldest.chars().count() + now.len());
     if chart.height > 0 && space > 0 {
-        let text = format!("{oldest}{}maintenant", " ".repeat(space));
+        let text = format!("{oldest}{}{now}", " ".repeat(space));
         target.render_widget(Line::styled(text, DIM), axis);
     }
 }

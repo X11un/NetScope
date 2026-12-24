@@ -5,17 +5,24 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 
 use super::theme::{ACTIVE, DIM, STRONG, WARNING};
+use crate::lang::{Words, tr, words};
 use crate::service::describe_rule;
 
 const MAX_TEXT: usize = 50;
-const FIELDS: [&str; 5] = ["Sens", "Carte", "Adresse", "Protocole", "Port"];
+const FIELDS: [Words; 5] = [
+    ("Sens", "Way"),
+    ("Carte", "Card"),
+    ("Adresse", "Address"),
+    ("Protocole", "Protocol"),
+    ("Port", "Port"),
+];
 const ADDRESS: usize = 2;
 const PORT: usize = 4;
-const PROTOCOLS: [(Option<Kind>, &str); 4] = [
-    (None, "tous"),
-    (Some(Kind::Tcp), "tcp"),
-    (Some(Kind::Udp), "udp"),
-    (Some(Kind::Ping), "ping"),
+const PROTOCOLS: [(Option<Kind>, Words); 4] = [
+    (None, ("tous", "all")),
+    (Some(Kind::Tcp), ("tcp", "tcp")),
+    (Some(Kind::Udp), ("udp", "udp")),
+    (Some(Kind::Ping), ("ping", "ping")),
 ];
 
 pub enum Outcome {
@@ -110,22 +117,34 @@ impl Form {
     fn rule(&self) -> Result<Rule, &'static str> {
         let network = match self.address.as_str() {
             "" => None,
-            text => Some(text.parse::<Network>().map_err(|_| "adresse ou réseau incorrect")?),
+            text => Some(
+                text.parse::<Network>()
+                    .map_err(|_| tr("adresse ou réseau incorrect", "wrong address or network"))?,
+            ),
         };
         let port = match self.port.as_str() {
             "" => None,
-            text => Some(text.parse().map_err(|_| "port incorrect")?),
+            text => Some(text.parse().map_err(|_| tr("port incorrect", "wrong port"))?),
         };
         let rule = Rule::Traffic {
             direction: if self.leaving { Direction::Out } else { Direction::In },
-            card: self.cards.get(self.card).ok_or("aucune carte réseau")?.clone(),
+            card: self
+                .cards
+                .get(self.card)
+                .ok_or(tr("aucune carte réseau", "no network card"))?
+                .clone(),
             network,
             protocol: PROTOCOLS[self.protocol].0,
             port,
         };
         rule.check().map_err(|error| match error {
-            RuleError::BadPort => "un ping n'a pas de port, et le port 0 n'existe pas",
-            RuleError::BadCard | RuleError::BadPath => "nom de carte incorrect",
+            RuleError::BadPort => tr(
+                "un ping n'a pas de port, et le port 0 n'existe pas",
+                "a ping has no port, and port 0 does not exist",
+            ),
+            RuleError::BadCard | RuleError::BadPath => {
+                tr("nom de carte incorrect", "wrong card name")
+            }
         })?;
         Ok(rule)
     }
@@ -135,11 +154,22 @@ impl Form {
             if text.is_empty() { format!("({meaning})") } else { text.to_owned() }
         };
         let values = [
-            if self.leaving { "ce qui part" } else { "ce qui arrive" }.to_owned(),
+            if self.leaving {
+                tr("ce qui part", "what leaves")
+            } else {
+                tr("ce qui arrive", "what arrives")
+            }
+            .to_owned(),
             self.cards.get(self.card).cloned().unwrap_or_default(),
-            empty(&self.address, "toutes ; exemples : 192.0.2.7 ou 192.0.2.0/24"),
-            PROTOCOLS[self.protocol].1.to_owned(),
-            empty(&self.port, "tous"),
+            empty(
+                &self.address,
+                tr(
+                    "toutes ; exemples : 192.0.2.7 ou 192.0.2.0/24",
+                    "all; examples: 192.0.2.7 or 192.0.2.0/24",
+                ),
+            ),
+            words(PROTOCOLS[self.protocol].1).to_owned(),
+            empty(&self.port, tr("tous", "all")),
         ];
         let mut lines: Vec<Line> = FIELDS
             .iter()
@@ -155,7 +185,7 @@ impl Form {
                 };
                 Line::from(vec![
                     Span::styled(if current { "▸ " } else { "  " }, STRONG),
-                    Span::styled(format!("{name:<11}"), DIM),
+                    Span::styled(format!("{:<11}", words(*name)), DIM),
                     if current { Span::styled(value, ACTIVE) } else { Span::raw(value) },
                 ])
             })
@@ -163,13 +193,20 @@ impl Form {
         lines.push(Line::default());
         lines.push(match (&self.error, self.rule()) {
             (Some(error), _) => Line::styled(format!("▲ {error}."), WARNING),
-            (None, Ok(rule)) => {
-                Line::from(vec![Span::styled("Bloquer ", DIM), Span::raw(describe_rule(&rule))])
-            }
+            (None, Ok(rule)) => Line::from(vec![
+                Span::styled(tr("Bloquer ", "Block "), DIM),
+                Span::raw(describe_rule(&rule)),
+            ]),
             (None, Err(reason)) => Line::styled(format!("… {reason}"), DIM),
         });
         if self.address.is_empty() && self.port.is_empty() && self.protocol == 0 {
-            lines.push(Line::styled("▲ Sans précision, tout est coupé dans ce sens.", WARNING));
+            lines.push(Line::styled(
+                tr(
+                    "▲ Sans précision, tout est coupé dans ce sens.",
+                    "▲ As it is, everything is cut in this direction.",
+                ),
+                WARNING,
+            ));
         }
         lines
     }

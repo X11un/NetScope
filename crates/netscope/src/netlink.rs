@@ -3,6 +3,7 @@
 //! Everything received is treated as untrusted: each length is checked before
 //! the bytes it describes are read.
 
+use crate::lang::tr;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -48,9 +49,16 @@ impl fmt::Display for Error {
             Self::System(errno) => {
                 write!(f, "{}", std::io::Error::from_raw_os_error(errno.raw_os_error()))
             }
-            Self::Timeout => f.write_str("le noyau n'a pas répondu à temps"),
-            Self::Malformed => f.write_str("réponse invalide du noyau"),
-            Self::TooLarge => f.write_str("réponse du noyau trop grande"),
+            Self::Timeout => f.write_str(tr(
+                "le noyau n'a pas répondu à temps",
+                "the kernel did not answer in time",
+            )),
+            Self::Malformed => {
+                f.write_str(tr("réponse invalide du noyau", "invalid answer from the kernel"))
+            }
+            Self::TooLarge => {
+                f.write_str(tr("réponse du noyau trop grande", "answer from the kernel too large"))
+            }
         }
     }
 }

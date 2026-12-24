@@ -12,6 +12,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 
+use crate::lang::{Words, tr};
 use crate::settings::Theme;
 use crate::text::{Unit, rate};
 
@@ -85,7 +86,7 @@ pub const WIDE: u16 = 104;
 
 /// One direction of the traffic.
 pub struct Way {
-    pub title: &'static str,
+    pub title: Words,
     pub arrow: &'static str,
     pub text: Style,
     /// Of the graph, from bottom to top.
@@ -93,7 +94,7 @@ pub struct Way {
 }
 
 pub const RECEIVED: Way = Way {
-    title: "Réception",
+    title: ("Réception", "Received"),
     arrow: "↓",
     text: Style::new().fg(Color::Indexed(80)).add_modifier(Modifier::BOLD),
     shades: [
@@ -106,7 +107,7 @@ pub const RECEIVED: Way = Way {
 };
 
 pub const SENT: Way = Way {
-    title: "Envoi",
+    title: ("Envoi", "Sent"),
     arrow: "↑",
     text: Style::new().fg(Color::Indexed(177)).add_modifier(Modifier::BOLD),
     shades: [
@@ -319,8 +320,13 @@ pub fn list(
         clicks.push((Rect { y, height: 1, ..inside }, click(i)));
     }
     if hidden > 0 {
-        let plural = if hidden > 1 { "s" } else { "" };
-        lines.push(Line::styled(format!("  … {hidden} autre{plural} {what}{plural}"), DIM));
+        let many = hidden > 1;
+        let plural = if many { "s" } else { "" };
+        // "addresses"
+        let ending = if many && what.ends_with('s') { "es" } else { plural };
+        let text =
+            tr!("  … {hidden} autre{plural} {what}{plural}", "  … {hidden} more {what}{ending}");
+        lines.push(Line::styled(text, DIM));
     }
     target.render_widget(Paragraph::new(lines), inside);
 }
